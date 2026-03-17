@@ -11,7 +11,7 @@ from backend.router.filter import filter_clipping, extract_resource_links
 from backend.router.tagger import tag_sub_niche
 from backend.database import get_client
 from backend.database import crud
-from backend.database.crud import get_existing_ids, get_existing_sub_niches, upsert_new_campaigns, upsert_existing_campaigns
+from backend.database.crud import get_existing_ids, get_existing_sub_niches, get_existing_user_fields, upsert_new_campaigns, upsert_existing_campaigns
 
 
 class CampaignUpdate(BaseModel):
@@ -77,6 +77,7 @@ def scrape():
         db = get_client()
         existing_ids = get_existing_ids(db)
         sub_niche_lookup = get_existing_sub_niches(db)
+        user_fields_lookup = get_existing_user_fields(db)
         log.info(f"Existing in DB: {len(existing_ids)} | Clipping to process: {len(clipping)}")
 
         new_campaigns = []
@@ -95,8 +96,8 @@ def scrape():
                 existing_campaigns.append(c)
 
         log.info(f"Upserting {len(new_campaigns)} new + {len(existing_campaigns)} existing rows...")
-        upsert_new_campaigns(db, new_campaigns)
-        upsert_existing_campaigns(db, existing_campaigns, sub_niche_lookup)
+        upsert_new_campaigns(db, new_campaigns, user_fields_lookup)
+        upsert_existing_campaigns(db, existing_campaigns, sub_niche_lookup, user_fields_lookup)
         log.info("Upsert complete.")
 
         new_count = len(new_campaigns)
@@ -159,7 +160,10 @@ def update_campaign(campaign_id: str, body: CampaignUpdate):
     if not fields:
         return {"ok": True}
     db = get_client()
-    crud.update_campaign(db, campaign_id, fields)
+    try:
+        crud.update_campaign(db, campaign_id, fields)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     return {"ok": True}
 
 
