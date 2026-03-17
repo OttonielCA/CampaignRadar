@@ -215,9 +215,11 @@ All database operations. Functions:
 
 - **`get_existing_ids(client) -> set[str]`** — Fetches all `id` values from `campaigns_clipping`. Used to determine which campaigns are new vs. updates (so LLM tagging is only run on new ones).
 
+- **`get_existing_sub_niches(client) -> dict[str, str | None]`** — Fetches `{campaign_id: sub_niche}` for all existing campaigns. Used during upsert to explicitly re-include each campaign's existing `sub_niche` value, preventing PostgreSQL batch-column normalization from overwriting it with NULL.
+
 - **`upsert_new_campaigns(client, campaigns: list[dict]) -> int`** — Upserts newly discovered campaigns (not yet in DB). Always includes the `sub_niche` column (defaults to `"Unknown"` if missing). This ensures new rows always get a sub-niche value.
 
-- **`upsert_existing_campaigns(client, campaigns: list[dict]) -> int`** — Upserts previously seen campaigns. Never includes the `sub_niche` column, so PostgreSQL leaves the existing DB value untouched. This prevents re-scrapes from overwriting LLM-generated sub-niche tags with NULL.
+- **`upsert_existing_campaigns(client, campaigns: list[dict], sub_niche_lookup?) -> int`** — Upserts previously seen campaigns. Accepts an optional `sub_niche_lookup` dict (from `get_existing_sub_niches`); if omitted, fetches it internally. Each row's `sub_niche` is explicitly set to its current DB value (falling back to `"Unknown"`), so batch upserts never null out existing LLM-generated tags.
 
   Both functions share column mapping via the internal `_build_base_row()` helper:
   ```
@@ -236,8 +238,9 @@ All database operations. Functions:
   scraped_at      ← generated at upsert time (UTC ISO 8601)
   ```
   Only `upsert_new_campaigns` adds: `sub_niche ← sub_niche (or "Unknown")`
+  `upsert_existing_campaigns` adds: `sub_niche ← sub_niche_lookup[id] (or "Unknown")`
 
-  **Why two functions?** PostgreSQL's upsert normalizes all rows in a batch to the same column set, padding missing columns with NULL. A single batch mixing rows with and without `sub_niche` would overwrite existing values to NULL on re-scraped campaigns.
+  **Why two functions?** PostgreSQL's upsert normalizes all rows in a batch to the same column set. Both functions now explicitly include `sub_niche` in every row to prevent batch-column normalization from nulling out existing values. The difference is the source: new campaigns get LLM-generated tags; existing campaigns get their current DB value preserved.
 
 - **`update_campaign(client, campaign_id: str, fields: dict) -> None`** — Partial update of a single campaign row. Used by the PATCH endpoint for status/account changes from the frontend.
 
@@ -254,6 +257,10 @@ The core scraping module. Contains all HTTP fetching, RSC payload extraction, da
 - `HEADERS` — Browser-like User-Agent, Accept, and Accept-Language headers.
 
 **Functions:**
+
+- **`fetch_campaign_ids() -> set[str]`**
+
+  Makes a single `GET /discover` request (via `fetch_raw_campaigns()`), then returns only the set of IDs for campaigns where `campaignType == "clipping"`. Used exclusively by the `GET /api/poll` endpoint for a cheap existence check — no per-campaign requests, no DB writes, completes in ~1-2 seconds.
 
 - **`fetch_raw_campaigns() -> tuple[list[dict], dict]`**
 
@@ -388,6 +395,19 @@ Partial update of a campaign. Used by the frontend for status changes and accoun
 
 **Response:** `{ "ok": true }`
 
+### `GET /api/poll`
+
+Lightweight endpoint used by the frontend's automatic poll loop. Makes exactly **1 HTTP request** to ContentRewards (no per-campaign fetches), fetches the set of live clipping campaign IDs, compares against IDs already in the DB, and returns whether any new campaigns exist.
+
+**Response:**
+```json
+{ "has_new": false, "new_count": 0 }
+```
+
+- `has_new: true` means the frontend should trigger a full scrape.
+- Completes in ~1-2 seconds.
+- Does not modify the database.
+
 ### `GET /api/accounts`
 
 Returns all rows from the `accounts` table.
@@ -423,6 +443,7 @@ The main HTML file. Loaded directly by FastAPI's static file mount at `/`.
    - "CAMPAIGN RADAR" logo text (teal, JetBrains Mono)
    - "Intelligence" label badge
    - Real-time clock display (updates every second)
+   - **Last-sync label** (`#last-sync`) — hidden until first scrape completes; shows `SYNCED HH:MM:SS` after any successful scrape (manual or auto)
    - Dark/light mode toggle button (☀/☾ icon, persists to `localStorage`)
    - "RUN SCRAPE" button — triggers `POST /api/scrape`
    - Header height: **51px** (important for sticky `<th>` offset below)
@@ -446,6 +467,7 @@ The main HTML file. Loaded directly by FastAPI's static file mount at `/`.
    - Table wrapper `<div>` uses `overflow-x-clip` (not `overflow-x-auto`) so that `position: sticky` on `<th>` elements works against the page viewport rather than creating a nested scroll container.
    - **9 sticky column headers** (`<th>`) with `sticky top-[51px] z-10` — pins below the 51px header on scroll.
    - Columns: Thumbnail | Title/Brand | Category/Sub-Niche | Price/1K | Budget (progress bar) | Platforms | Resources | Status | Account
+   - Thumbnail and title are clickable links to the campaign's page on ContentRewards (`https://contentrewards.com/discover/{id}`, opens in new tab). Title shows a teal hover color for visual feedback.
 
 9. **Footer status bar** — Fixed bottom. Shows campaign count (with filter ratio when filters active) on left, clock on right.
 
@@ -480,6 +502,9 @@ colors: {
 - `accounts: Account[]` — In-memory cache of all accounts. Populated on page load, updated when new accounts are created. Used to render account assignment dropdowns in every table row.
 - `allCampaigns: Campaign[]` — Full unfiltered dataset from the last fetch. Used as the source for client-side filtering.
 - `filters: FilterState` — Current filter state. Updated by UI controls, consumed by `applyFilters()`.
+- `lastScrapeTime: Date | null` — Timestamp of the most recent successful scrape (manual or auto). Used to update the header sync label.
+- `pollTimer: ReturnType<typeof setInterval> | null` — Handle for the active poll interval. Cleared during any scrape and restarted afterward.
+- `POLL_INTERVAL_MS = 60_000` — Poll frequency constant (60 seconds).
 
 **Key Functions:**
 
@@ -501,10 +526,14 @@ colors: {
 | `updateFilterCount()` | Counts active filter groups, shows/hides badge and CLEAR button. |
 | `clearAllFilters()` | Resets all filter state, unchecks checkboxes, resets sliders, clears search → `applyFilters()`. |
 | `renderCampaigns(campaigns)` | Clears tbody, builds all rows via `buildRow()`, shows table. |
-| `buildRow(c)` | Builds a full `<tr>` for one campaign. Includes: thumbnail image (or placeholder), title+brand, category badge + sub-niche, price/1K (teal, monospace), budget progress bar (color-coded: green ≤50%, amber 51-80%, red >80%) with spent/total text, platform badges, resource link buttons ("Link 1", "Link 2", etc. opening in new tabs), status dropdown, account assignment dropdown. |
+| `buildRow(c)` | Builds a full `<tr>` for one campaign. Thumbnail and title are clickable links to `https://contentrewards.com/discover/{id}` (opens in new tab). Also includes: category badge + sub-niche, price/1K (teal, monospace), budget progress bar (color-coded: green ≤50%, amber 51-80%, red >80%) with spent/total text, platform badges, resource link buttons ("Link 1", "Link 2", etc. opening in new tabs), status dropdown, account assignment dropdown. |
 | `updateStatus(id, status)` | `PATCH /api/campaigns/{id}` with `internal_status`. |
 | `updateAccount(id, accountId)` | `PATCH /api/campaigns/{id}` with `assigned_account_id`. |
-| `runScrape()` | Disables button, shows log, calls `POST /api/scrape`, refreshes campaigns + analytics on success, re-enables button. Log auto-hides after 8s. |
+| `startPolling()` | Clears any existing poll timer and starts a new `setInterval` for `pollForUpdates` every 60 seconds. |
+| `stopPolling()` | Clears and nulls the poll timer. Called at the start of any scrape (manual or auto) to prevent overlapping requests. |
+| `pollForUpdates()` | Calls `GET /api/poll`. If `has_new` is true, triggers `runScrape(true)`. Silently swallows errors so poll failures are invisible to the user. |
+| `updateSyncLabel()` | Reads `lastScrapeTime`, formats as `SYNCED HH:MM:SS` (24h), writes it to `#last-sync`, and removes the `hidden` class. No-op if `lastScrapeTime` is null. |
+| `runScrape(auto?)` | Accepts optional `auto: boolean = false`. Both modes: call `stopPolling()` at start, `startPolling()` in `finally`. Manual mode: disables button, shows scrape log. Auto mode: shows "Auto-sync" info toast instead. Both modes on success: refresh campaigns + analytics, set `lastScrapeTime`, call `updateSyncLabel()`. |
 | `flashRow(id)` | Applies green flash animation to a table row after successful update. |
 | `formatCurrency(n)` | Formats numbers: `≥1M → $X.XM`, `≥1K → $X.XK`, else `$X`. |
 | `escHtml(s)` | Escapes `&`, `<`, `>`, `"` for safe HTML insertion. |
@@ -518,8 +547,9 @@ colors: {
 **Initialization:**
 ```javascript
 Promise.all([fetchAnalytics(), fetchAccounts(), fetchCampaigns()]);
+startPolling();
 ```
-All three data fetches run in parallel on page load.
+All three data fetches run in parallel on page load, then the 60-second poll loop starts immediately.
 
 ### `frontend/styles.css`
 
@@ -714,7 +744,7 @@ The `tsconfig.json` is in the `frontend/` directory. TypeScript is a dev depende
 
 ## Current Limitations & Known Constraints
 
-1. **No automatic/scheduled scraping** — Scrapes are manual (button click or API call). There is no cron job, background scheduler, or webhook trigger.
+1. **Poll-based auto-scrape (not push)** — The frontend polls `GET /api/poll` every 60 seconds from the browser tab. If the tab is closed, polling stops. There is no server-side scheduler, cron job, or webhook trigger.
 
 2. **No authentication** — The dashboard and all API endpoints are unprotected. Anyone with network access to the server can read/modify data.
 

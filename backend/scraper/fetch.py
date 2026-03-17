@@ -191,6 +191,12 @@ def _static_resource_urls(static_details: dict) -> list[str]:
     return urls
 
 
+def fetch_campaign_ids() -> set[str]:
+    """Single HTTP request to /discover. Returns IDs of all clipping campaigns."""
+    raw, _ = fetch_raw_campaigns()
+    return {c["id"] for c in raw if c.get("campaignType") == "clipping" and c.get("id")}
+
+
 def enrich_with_resources(campaigns: list[dict]) -> list[dict]:
     """
     For each campaign, fetch /discover/{id} in parallel (5 workers) to get

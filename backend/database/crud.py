@@ -6,6 +6,12 @@ def get_existing_ids(client) -> set[str]:
     return {row["id"] for row in result.data}
 
 
+def get_existing_sub_niches(client) -> dict[str, str | None]:
+    """Return {campaign_id: sub_niche} for all existing campaigns."""
+    result = client.table("campaigns_clipping").select("id,sub_niche").execute()
+    return {row["id"]: row.get("sub_niche") for row in result.data}
+
+
 def _build_base_row(c: dict) -> dict:
     return {
         "id": c.get("id"),
@@ -36,10 +42,16 @@ def upsert_new_campaigns(client, campaigns: list[dict]) -> int:
     return len(rows)
 
 
-def upsert_existing_campaigns(client, campaigns: list[dict]) -> int:
+def upsert_existing_campaigns(client, campaigns: list[dict], sub_niche_lookup: dict[str, str | None] | None = None) -> int:
     if not campaigns:
         return 0
-    rows = [_build_base_row(c) for c in campaigns]
+    if sub_niche_lookup is None:
+        sub_niche_lookup = get_existing_sub_niches(client)
+    rows = []
+    for c in campaigns:
+        row = _build_base_row(c)
+        row["sub_niche"] = sub_niche_lookup.get(c.get("id")) or "Unknown"
+        rows.append(row)
     client.table("campaigns_clipping").upsert(rows, on_conflict="id").execute()
     return len(rows)
 

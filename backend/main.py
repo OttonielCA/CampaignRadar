@@ -11,7 +11,7 @@ from backend.router.filter import filter_clipping, extract_resource_links
 from backend.router.tagger import tag_sub_niche
 from backend.database import get_client
 from backend.database import crud
-from backend.database.crud import get_existing_ids, upsert_new_campaigns, upsert_existing_campaigns
+from backend.database.crud import get_existing_ids, get_existing_sub_niches, upsert_new_campaigns, upsert_existing_campaigns
 
 
 class CampaignUpdate(BaseModel):
@@ -76,6 +76,7 @@ def scrape():
 
         db = get_client()
         existing_ids = get_existing_ids(db)
+        sub_niche_lookup = get_existing_sub_niches(db)
         log.info(f"Existing in DB: {len(existing_ids)} | Clipping to process: {len(clipping)}")
 
         new_campaigns = []
@@ -95,7 +96,7 @@ def scrape():
 
         log.info(f"Upserting {len(new_campaigns)} new + {len(existing_campaigns)} existing rows...")
         upsert_new_campaigns(db, new_campaigns)
-        upsert_existing_campaigns(db, existing_campaigns)
+        upsert_existing_campaigns(db, existing_campaigns, sub_niche_lookup)
         log.info("Upsert complete.")
 
         new_count = len(new_campaigns)
@@ -172,6 +173,20 @@ def list_accounts():
 def create_account(body: AccountCreate):
     db = get_client()
     return crud.create_account(db, body.niche_name, body.platform)
+
+
+@app.get("/api/poll")
+def poll():
+    """Lightweight check: fetch /discover and return whether new clipping campaigns exist."""
+    try:
+        from backend.scraper.fetch import fetch_campaign_ids
+        live_ids = fetch_campaign_ids()
+        db = get_client()
+        existing_ids = get_existing_ids(db)
+        new_ids = live_ids - existing_ids
+        return {"has_new": len(new_ids) > 0, "new_count": len(new_ids)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 # Mount frontend AFTER all API routes (order matters)

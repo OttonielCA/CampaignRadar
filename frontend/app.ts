@@ -47,6 +47,9 @@ interface FilterState {
 
 let accounts: Account[] = [];
 let allCampaigns: Campaign[] = [];
+let lastScrapeTime: Date | null = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+const POLL_INTERVAL_MS = 60_000;
 const filters: FilterState = {
   search: "",
   categories: new Set(),
@@ -73,6 +76,7 @@ const selectPlatform = document.getElementById("select-platform") as HTMLSelectE
 const btnAddAccount = document.getElementById("btn-add-account") as HTMLButtonElement;
 const accountMsg = document.getElementById("account-msg") as HTMLSpanElement;
 const headerClock = document.getElementById("header-clock") as HTMLSpanElement;
+const lastSync = document.getElementById("last-sync") as HTMLSpanElement;
 const footerClock = document.getElementById("footer-clock") as HTMLSpanElement;
 const toastContainer = document.getElementById("toast-container") as HTMLDivElement;
 
@@ -383,13 +387,15 @@ function renderCampaigns(campaigns: Campaign[]): void {
 }
 
 function buildRow(c: Campaign): string {
-  const thumb = c.thumbnail_url
+  const crUrl = `https://contentrewards.com/discover/${encodeURIComponent(c.id)}`;
+  const thumbContent = c.thumbnail_url
     ? `<img class="w-9 h-9 object-cover rounded block" src="${escAttr(c.thumbnail_url)}" alt="" loading="lazy" />`
     : `<div class="w-9 h-9 rounded bg-terminal-surface2 flex items-center justify-center text-terminal-muted text-sm">🎬</div>`;
+  const thumb = `<a href="${escAttr(crUrl)}" target="_blank" rel="noopener">${thumbContent}</a>`;
 
   const titleBrand = `
     <div class="max-w-[200px]">
-      <div class="font-medium text-gray-200 whitespace-nowrap overflow-hidden text-ellipsis" title="${escAttr(c.title ?? "")}">${escHtml(c.title ?? "—")}</div>
+      <a href="${escAttr(crUrl)}" target="_blank" rel="noopener" class="font-medium text-gray-200 whitespace-nowrap overflow-hidden text-ellipsis block hover:text-terminal-accent transition-colors" title="${escAttr(c.title ?? "")}">${escHtml(c.title ?? "—")}</a>
       <div class="text-terminal-muted text-[11px]">${escHtml(c.brand ?? "")}</div>
     </div>`;
 
@@ -474,29 +480,74 @@ async function updateAccount(id: string, accountId: string): Promise<void> {
   });
 }
 
+// ── Poll loop ─────────────────────────────────────────────────────────────────
+
+function startPolling(): void {
+  if (pollTimer !== null) clearInterval(pollTimer);
+  pollTimer = setInterval(pollForUpdates, POLL_INTERVAL_MS);
+}
+
+function stopPolling(): void {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function updateSyncLabel(): void {
+  if (!lastScrapeTime) return;
+  const t = lastScrapeTime.toLocaleTimeString("en-US", { hour12: false });
+  lastSync.textContent = `SYNCED ${t}`;
+  lastSync.classList.remove("hidden");
+}
+
+async function pollForUpdates(): Promise<void> {
+  try {
+    const result = await apiFetch<{ has_new: boolean; new_count: number }>("/api/poll");
+    if (result.has_new) {
+      await runScrape(true);
+    }
+  } catch {
+    // silent — poll errors don't interrupt the user
+  }
+}
+
 // ── Scrape ────────────────────────────────────────────────────────────────────
 
-async function runScrape(): Promise<void> {
-  btnScrape.disabled = true;
-  btnScrape.textContent = "⏳ SCRAPING…";
-  btnScrape.classList.add("scrape-active");
-  scrapeLog.classList.remove("hidden");
-  scrapeLog.textContent = "Starting scrape…\n";
+async function runScrape(auto = false): Promise<void> {
+  stopPolling();
+
+  if (!auto) {
+    btnScrape.disabled = true;
+    btnScrape.textContent = "⏳ SCRAPING…";
+    btnScrape.classList.add("scrape-active");
+    scrapeLog.classList.remove("hidden");
+    scrapeLog.textContent = "Starting scrape…\n";
+  } else {
+    showToast("Auto-sync: new campaigns detected, updating…", "info");
+  }
 
   try {
     const result = await apiFetch<{ scraped: number; new: number; updated: number }>("/api/scrape", { method: "POST" });
-    scrapeLog.textContent += `Done! scraped=${result.scraped}  new=${result.new}  updated=${result.updated}\n`;
-    showToast(`Scrape complete: ${result.scraped} campaigns (${result.new} new)`, "success");
+    if (!auto) {
+      scrapeLog.textContent += `Done! scraped=${result.scraped}  new=${result.new}  updated=${result.updated}\n`;
+    }
+    showToast(`Sync complete: ${result.scraped} campaigns (${result.new} new)`, "success");
     await fetchCampaigns();
     await fetchAnalytics();
+    lastScrapeTime = new Date();
+    updateSyncLabel();
   } catch (e) {
-    scrapeLog.textContent += `Error: ${e}\n`;
+    if (!auto) scrapeLog.textContent += `Error: ${e}\n`;
     showToast(`Scrape failed: ${e}`, "error");
   } finally {
-    btnScrape.disabled = false;
-    btnScrape.textContent = "▶ RUN SCRAPE";
-    btnScrape.classList.remove("scrape-active");
-    setTimeout(() => scrapeLog.classList.add("hidden"), 8000);
+    if (!auto) {
+      btnScrape.disabled = false;
+      btnScrape.textContent = "▶ RUN SCRAPE";
+      btnScrape.classList.remove("scrape-active");
+      setTimeout(() => scrapeLog.classList.add("hidden"), 8000);
+    }
+    startPolling();
   }
 }
 
@@ -539,7 +590,7 @@ document.addEventListener("change", async (e: Event) => {
   }
 });
 
-btnScrape.addEventListener("click", runScrape);
+btnScrape.addEventListener("click", () => runScrape());
 btnAddAccount.addEventListener("click", addAccount);
 
 // ── Filter event wiring ──────────────────────────────────────────────────────
@@ -622,3 +673,4 @@ function escAttr(s: string): string {
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 Promise.all([fetchAnalytics(), fetchAccounts(), fetchCampaigns()]);
+startPolling();
