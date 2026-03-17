@@ -504,10 +504,13 @@ function updateSyncLabel(): void {
 async function pollForUpdates(): Promise<void> {
   try {
     const result = await apiFetch<{ has_new: boolean; new_count: number }>("/api/poll");
+    console.log(`[Poll] has_new=${result.has_new}, new_count=${result.new_count}`);
     if (result.has_new) {
+      console.log(`[Poll] Triggering auto-scrape for ${result.new_count} new campaign(s)`);
       await runScrape(true);
     }
-  } catch {
+  } catch (err) {
+    console.error("[Poll] Failed:", err);
     // silent — poll errors don't interrupt the user
   }
 }
@@ -528,11 +531,12 @@ async function runScrape(auto = false): Promise<void> {
   }
 
   try {
-    const result = await apiFetch<{ scraped: number; new: number; updated: number }>("/api/scrape", { method: "POST" });
+    const result = await apiFetch<{ scraped: number; new: number; updated: number; archived: number }>("/api/scrape", { method: "POST" });
     if (!auto) {
-      scrapeLog.textContent += `Done! scraped=${result.scraped}  new=${result.new}  updated=${result.updated}\n`;
+      scrapeLog.textContent += `Done! scraped=${result.scraped}  new=${result.new}  updated=${result.updated}  archived=${result.archived}\n`;
     }
-    showToast(`Sync complete: ${result.scraped} campaigns (${result.new} new)`, "success");
+    const archivedMsg = result.archived > 0 ? `, ${result.archived} archived` : "";
+    showToast(`Sync complete: ${result.scraped} campaigns (${result.new} new${archivedMsg})`, "success");
     await fetchCampaigns();
     await fetchAnalytics();
     lastScrapeTime = new Date();

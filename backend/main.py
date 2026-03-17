@@ -11,7 +11,7 @@ from backend.router.filter import filter_clipping, extract_resource_links
 from backend.router.tagger import tag_sub_niche
 from backend.database import get_client
 from backend.database import crud
-from backend.database.crud import get_existing_ids, get_existing_sub_niches, get_existing_user_fields, upsert_new_campaigns, upsert_existing_campaigns
+from backend.database.crud import get_existing_ids, get_existing_sub_niches, get_existing_user_fields, upsert_new_campaigns, upsert_existing_campaigns, archive_removed_campaigns
 
 
 class CampaignUpdate(BaseModel):
@@ -100,6 +100,12 @@ def scrape():
         upsert_existing_campaigns(db, existing_campaigns, sub_niche_lookup, user_fields_lookup)
         log.info("Upsert complete.")
 
+        # Archive campaigns that are no longer on ContentRewards
+        live_ids = {c.get("id") for c in clipping}
+        archived_count = archive_removed_campaigns(db, live_ids)
+        if archived_count > 0:
+            log.info(f"Archived {archived_count} campaigns that are no longer live")
+
         new_count = len(new_campaigns)
         updated_count = len(existing_campaigns)
 
@@ -107,6 +113,7 @@ def scrape():
             "scraped": len(clipping),
             "new": new_count,
             "updated": updated_count,
+            "archived": archived_count,
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -188,8 +195,15 @@ def poll():
         db = get_client()
         existing_ids = get_existing_ids(db)
         new_ids = live_ids - existing_ids
+
+        # Enhanced logging for poll detection
+        log.info(f"Poll: {len(live_ids)} live, {len(existing_ids)} in DB, {len(new_ids)} new")
+        if new_ids:
+            log.info(f"Poll detected {len(new_ids)} new campaigns: {list(new_ids)}")
+
         return {"has_new": len(new_ids) > 0, "new_count": len(new_ids)}
     except Exception as exc:
+        log.error(f"Poll endpoint failed: {exc}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(exc))
 
 

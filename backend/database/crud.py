@@ -91,3 +91,56 @@ def get_accounts(client) -> list[dict]:
 
 def create_account(client, niche_name: str, platform: str) -> dict:
     return client.table("accounts").insert({"niche_name": niche_name, "platform": platform}).execute().data[0]
+
+
+def archive_removed_campaigns(client, live_ids: set[str]) -> int:
+    """
+    Archive campaigns that are no longer in the live set.
+    Moves them from campaigns_clipping to campaigns_clipping_history.
+    Returns the count of archived campaigns.
+    """
+    import logging
+    log = logging.getLogger(__name__)
+
+    # Get all current campaign IDs from main table
+    result = client.table("campaigns_clipping").select("*").execute()
+    existing_campaigns = result.data
+
+    # Find campaigns that are no longer live
+    removed_campaigns = [c for c in existing_campaigns if c["id"] not in live_ids]
+
+    if not removed_campaigns:
+        return 0
+
+    # Log details about what's being archived
+    for c in removed_campaigns:
+        log.info(f"  Archiving: {c.get('title', 'Unknown')[:50]} | Category: {c.get('category')} | Progress: {c.get('progress_pct')}% | Budget: ${c.get('total_budget', 0):.2f}")
+
+    # Copy to history table with archived_at timestamp
+    history_rows = []
+    for c in removed_campaigns:
+        history_row = {**c}  # Copy all fields
+        history_row["archived_at"] = datetime.now(timezone.utc).isoformat()
+        history_row["removal_reason"] = "no_longer_on_contentrewards"
+        history_rows.append(history_row)
+
+    # Insert into history table
+    client.table("campaigns_clipping_history").insert(history_rows).execute()
+
+    # Delete from main table
+    removed_ids = [c["id"] for c in removed_campaigns]
+    for campaign_id in removed_ids:
+        client.table("campaigns_clipping").delete().eq("id", campaign_id).execute()
+
+    return len(removed_campaigns)
+
+
+def get_archived_campaigns(client) -> list[dict]:
+    """Return all archived campaigns sorted by archived_at descending."""
+    result = (
+        client.table("campaigns_clipping_history")
+        .select("*")
+        .order("archived_at", desc=True)
+        .execute()
+    )
+    return result.data
