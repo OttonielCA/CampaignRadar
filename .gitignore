@@ -1,5 +1,5 @@
 # Python
-venv/
+backend/venv/
 __pycache__/
 *.pyc
 *.pyo
@@ -10,6 +10,8 @@ __pycache__/
 
 # Node
 node_modules/
+.next/
+tsconfig.tsbuildinfo
 
 # OS
 .DS_Store

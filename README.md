@@ -19,16 +19,18 @@ A full-stack application that scrapes, filters, enriches, and displays "Clipping
   - [router/filter.py](#backendrouterfilterpy)
   - [router/tagger.py](#backendroutertaggerpy)
   - [main.py](#backendmainpy)
+  - [services/scrape_service.py](#backendservicesscrape_servicepy)
 - [API Endpoints](#api-endpoints)
 - [Frontend — Detailed Reference](#frontend--detailed-reference)
-  - [index.html](#frontendindexhtml)
-  - [app.ts / app.js](#frontendappts--appjs)
-  - [styles.css](#frontendstylescss)
+  - [Pages](#pages)
+  - [Components](#components)
+  - [State Management](#state-management)
+  - [Styling & Theme](#styling--theme)
 - [Scrape Pipeline — End-to-End Flow](#scrape-pipeline--end-to-end-flow)
+- [Background Scrape Service](#background-scrape-service)
 - [Data Source — How ContentRewards Works](#data-source--how-contentrewards-works)
 - [Data Cleaning & Gotchas](#data-cleaning--gotchas)
 - [Running the Application](#running-the-application)
-- [TypeScript Compilation](#typescript-compilation)
 - [Current Limitations & Known Constraints](#current-limitations--known-constraints)
 
 ---
@@ -70,22 +72,26 @@ A full-stack application that scrapes, filters, enriches, and displays "Clipping
                                              │    campaigns_clipping    │
                                              │  - preserves existing    │
                                              │    sub_niche on updates  │
+                                             │  - archives removed      │
+                                             │    campaigns             │
                                              └────────┬─────────────────┘
                                                       │
                       ┌───────────────────────────────┘
                       ▼
 ┌──────────────────────────┐    FastAPI routes     ┌──────────────────────────┐
 │     Supabase (PostgreSQL)│ ◄────────────────────►│  backend/main.py         │
-│  - campaigns_clipping    │                       │  (FastAPI app)           │
-│  - accounts              │                       │  serves API + static     │
-└──────────────────────────┘                       └────────┬─────────────────┘
-                                                            │ JSON responses
+│  - campaigns_clipping    │                       │  (FastAPI + background   │
+│  - accounts              │                       │   scrape loop)           │
+│  - submissions           │                       └────────┬─────────────────┘
+└──────────────────────────┘                                │ JSON responses
+                                                            │ (proxied via Next.js)
                                                             ▼
                                                    ┌──────────────────────────┐
-                                                   │  frontend/               │
-                                                   │  - index.html            │
-                                                   │  - app.js (vanilla TS)   │
-                                                   │  - styles.css            │
+                                                   │  cr-frontend/            │
+                                                   │  Next.js 14 (App Router) │
+                                                   │  - Screener page         │
+                                                   │  - Workspace page        │
+                                                   │  - Submission tracking   │
                                                    │  Terminal-themed UI      │
                                                    └──────────────────────────┘
 ```
@@ -97,29 +103,56 @@ A full-stack application that scrapes, filters, enriches, and displays "Clipping
 ```
 cr-farm-project/
 ├── backend/
-│   ├── __pycache__/
-│   ├── main.py                 # FastAPI app: all API routes + static file mount
+│   ├── main.py                 # FastAPI app: all API routes + background scrape loop
 │   ├── config.py               # Loads .env → DATABASE_URL, SUPABASE_SECRET_KEY, LLM_API_KEY, PORT
 │   ├── database/
 │   │   ├── __init__.py         # Exports get_client() → supabase.Client
-│   │   └── crud.py             # All DB operations: upsert, update, get accounts, etc.
+│   │   └── crud.py             # All DB operations: upsert, update, accounts, submissions
 │   ├── scraper/
-│   │   ├── __init__.py         # Empty
+│   │   ├── __init__.py
 │   │   └── fetch.py            # HTTP scraper: fetch RSC payload, clean data, enrich resources
-│   └── router/
-│       ├── __init__.py         # Empty
-│       ├── filter.py           # Deterministic filtering (clipping only) + URL regex extraction
-│       └── tagger.py           # LLM-based sub-niche tagging via OpenRouter
-├── frontend/
-│   ├── index.html              # Single-page dashboard (Tailwind CDN)
-│   ├── app.ts                  # TypeScript source (canonical)
-│   ├── app.js                  # Compiled JS (served to browser)
-│   ├── styles.css              # Custom animations, scrollbar, scan-line overlay
-│   └── tsconfig.json           # TypeScript config
-├── .env                        # Environment variables (not committed)
+│   ├── router/
+│   │   ├── __init__.py
+│   │   ├── filter.py           # Deterministic filtering (clipping only) + URL regex extraction
+│   │   └── tagger.py           # LLM-based sub-niche tagging via OpenRouter
+│   └── services/
+│       ├── __init__.py
+│       └── scrape_service.py   # Standalone scrape CLI (--once mode for manual runs)
+├── cr-frontend/
+│   ├── app/
+│   │   ├── layout.tsx          # Root layout: AppProvider, Sidebar, scan-line overlay
+│   │   ├── page.tsx            # Redirect → /screener
+│   │   ├── globals.css         # Terminal theme, animations, shimmer skeletons
+│   │   ├── screener/page.tsx   # Screener: ticker, stats, filters, campaign grid
+│   │   ├── workspace/page.tsx  # Workspace: campaign list + detail panel
+│   │   └── api/[...path]/      # Next.js API proxy → FastAPI backend
+│   ├── components/
+│   │   ├── sidebar/Sidebar.tsx           # Collapsible/pinnable sidebar with sync status
+│   │   ├── ticker/Ticker.tsx             # Scrolling marquee of top campaigns
+│   │   ├── screener/
+│   │   │   ├── MarketStats.tsx           # 4 stat pills (market, avg price, active, spent)
+│   │   │   ├── CategoryCards.tsx         # Top 5 category cards
+│   │   │   ├── FilterBar.tsx             # Search, checkboxes, range sliders
+│   │   │   ├── QuickFilters.tsx          # Quick filter pills
+│   │   │   ├── CampaignGrid.tsx          # Sortable campaign table
+│   │   │   └── Skeletons.tsx             # Skeleton loading placeholders
+│   │   ├── workspace/
+│   │   │   ├── CampaignList.tsx          # Left panel: searchable campaign list
+│   │   │   ├── CampaignDetail.tsx        # Right panel: full campaign details
+│   │   │   ├── ManagementControls.tsx    # Status/account management + account creation
+│   │   │   ├── SubmissionTracker.tsx     # Submission CRUD + summary stats
+│   │   │   └── PayoutCalculator.tsx      # Payout estimation table
+│   │   └── ui/Toast.tsx                  # Toast notification system
+│   ├── context/AppContext.tsx   # Global state: campaigns, accounts, analytics, auto-refresh
+│   ├── lib/
+│   │   ├── api.ts              # API client functions
+│   │   ├── types.ts            # TypeScript interfaces
+│   │   └── utils.ts            # Formatting utilities
+│   └── .env.local              # NEXT_PUBLIC_API_URL=http://localhost:8000
+├── .env                        # Backend environment variables (not committed)
 ├── .gitignore
 ├── requirements.txt            # Python dependencies
-├── package.json                # Node devDependency (typescript)
+├── package.json
 └── package-lock.json
 ```
 
@@ -130,13 +163,13 @@ cr-farm-project/
 | Layer | Technology | Details |
 |-------|-----------|---------|
 | **Backend** | Python 3.11+ | FastAPI web framework |
-| **Server** | Uvicorn | ASGI server |
+| **Server** | Uvicorn | ASGI server with background scrape loop |
 | **Database** | Supabase (PostgreSQL) | Hosted PostgreSQL with REST client |
 | **LLM** | OpenRouter API | Uses `x-ai/grok-4.1-fast` model via OpenAI-compatible SDK |
 | **HTTP Scraping** | requests | Direct HTTP GET, no browser automation |
-| **Frontend** | Vanilla TypeScript + HTML + CSS | No frameworks. TypeScript compiled to JS. |
-| **Styling** | Tailwind CSS (CDN) | Loaded via `<script src="https://cdn.tailwindcss.com">` with custom theme |
-| **Fonts** | Inter + JetBrains Mono | Google Fonts CDN |
+| **Frontend** | Next.js 14 (App Router) | React with TypeScript |
+| **Styling** | Tailwind CSS + shadcn/ui | Custom terminal color palette |
+| **Fonts** | Inter + JetBrains Mono | Google Fonts via `next/font` |
 
 ---
 
@@ -153,11 +186,16 @@ PORT=8000                                    # Optional, defaults to 8000
 
 These are loaded by `backend/config.py` using `python-dotenv`. The app will crash on startup if `DATABASE_URL`, `SUPABASE_SECRET_KEY`, or `LLM_API_KEY` are missing.
 
+The frontend uses `cr-frontend/.env.local`:
+```env
+NEXT_PUBLIC_API_URL=http://localhost:8000
+```
+
 ---
 
 ## Database Schema
 
-Two tables in Supabase PostgreSQL:
+Three tables in Supabase PostgreSQL:
 
 ### `campaigns_clipping`
 
@@ -186,7 +224,24 @@ Two tables in Supabase PostgreSQL:
 |--------|------|-------------|-------------|
 | `id` | `uuid` | PRIMARY KEY, DEFAULT `gen_random_uuid()` | Auto-generated |
 | `niche_name` | `text` | NOT NULL | Theme page name (e.g., "TechFindsDaily") |
-| `platform` | `text` | NOT NULL | Social platform: YouTube, TikTok, Instagram, Twitter, Facebook |
+| `platform` | `text` | NOT NULL | Social platform: TikTok, YouTube, Instagram, X |
+
+### `submissions`
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| `id` | `uuid` | PRIMARY KEY, DEFAULT `gen_random_uuid()` | Auto-generated |
+| `campaign_id` | `uuid` | NOT NULL, FK → campaigns_clipping.id ON DELETE CASCADE | Parent campaign |
+| `account_id` | `uuid` | FK → accounts.id ON DELETE SET NULL | Account used for submission |
+| `submitted_url` | `text` | NOT NULL | URL of the submitted content |
+| `platform` | `text` | NOT NULL | Platform: TikTok, YouTube, Instagram, X |
+| `views_count` | `integer` | DEFAULT 0 | Current view count |
+| `payment_status` | `text` | DEFAULT `'pending'`, CHECK IN (`'pending'`, `'approved'`, `'paid'`, `'rejected'`) | Payment workflow status |
+| `estimated_payout` | `numeric(10,2)` | | Computed: `(views_count / 1000) * price_per_1k_views` |
+| `actual_payout` | `numeric(10,2)` | | Actual amount paid |
+| `notes` | `text` | | Free-form notes |
+| `submitted_at` | `timestamptz` | DEFAULT `now()` | Submission timestamp |
+| `updated_at` | `timestamptz` | DEFAULT `now()` | Last update timestamp |
 
 ---
 
@@ -217,115 +272,85 @@ All database operations. Functions:
 
 - **`get_existing_sub_niches(client) -> dict[str, str | None]`** — Fetches `{campaign_id: sub_niche}` for all existing campaigns. Used during upsert to explicitly re-include each campaign's existing `sub_niche` value, preventing PostgreSQL batch-column normalization from overwriting it with NULL.
 
-- **`upsert_new_campaigns(client, campaigns: list[dict]) -> int`** — Upserts newly discovered campaigns (not yet in DB). Always includes the `sub_niche` column (defaults to `"Unknown"` if missing). This ensures new rows always get a sub-niche value.
+- **`get_existing_user_fields(client) -> dict[str, dict]`** — Fetches `{campaign_id: {internal_status, assigned_account_id}}` for all existing campaigns. Preserves user-managed fields during upsert.
 
-- **`upsert_existing_campaigns(client, campaigns: list[dict], sub_niche_lookup?) -> int`** — Upserts previously seen campaigns. Accepts an optional `sub_niche_lookup` dict (from `get_existing_sub_niches`); if omitted, fetches it internally. Each row's `sub_niche` is explicitly set to its current DB value (falling back to `"Unknown"`), so batch upserts never null out existing LLM-generated tags.
+- **`upsert_new_campaigns(client, campaigns, user_fields_lookup) -> int`** — Upserts newly discovered campaigns (not yet in DB). Always includes the `sub_niche` column (defaults to `"Unknown"` if missing).
 
-  Both functions share column mapping via the internal `_build_base_row()` helper:
-  ```
-  id              ← id
-  title           ← title
-  brand           ← brand
-  category        ← category
-  social_platforms ← socialPlatforms
-  price_per_1k_views ← pricePerView
-  total_budget    ← totalBudget
-  budget_spent    ← budgetSpent
-  progress_pct    ← progressPercentage
-  description     ← description
-  resource_links  ← resource_links (already merged by main.py)
-  thumbnail_url   ← thumbnail
-  scraped_at      ← generated at upsert time (UTC ISO 8601)
-  ```
-  Only `upsert_new_campaigns` adds: `sub_niche ← sub_niche (or "Unknown")`
-  `upsert_existing_campaigns` adds: `sub_niche ← sub_niche_lookup[id] (or "Unknown")`
+- **`upsert_existing_campaigns(client, campaigns, sub_niche_lookup, user_fields_lookup) -> int`** — Upserts previously seen campaigns. Preserves existing `sub_niche` and user-managed fields.
 
-  **Why two functions?** PostgreSQL's upsert normalizes all rows in a batch to the same column set. Both functions now explicitly include `sub_niche` in every row to prevent batch-column normalization from nulling out existing values. The difference is the source: new campaigns get LLM-generated tags; existing campaigns get their current DB value preserved.
+- **`archive_removed_campaigns(client, live_ids) -> int`** — Marks campaigns no longer present in live data as archived by setting `internal_status = 'completed'`.
 
-- **`update_campaign(client, campaign_id: str, fields: dict) -> None`** — Partial update of a single campaign row. Used by the PATCH endpoint for status/account changes from the frontend.
+- **`update_campaign(client, campaign_id, fields) -> None`** — Partial update of a single campaign row. Used by the PATCH endpoint.
 
 - **`get_accounts(client) -> list[dict]`** — Returns all rows from `accounts` table.
 
-- **`create_account(client, niche_name: str, platform: str) -> dict`** — Inserts a new account row and returns the created record (including generated `id`).
+- **`create_account(client, niche_name, platform) -> dict`** — Inserts a new account row.
+
+- **`create_submission(client, data) -> dict`** — Creates a submission row.
+
+- **`get_submissions_for_campaign(client, campaign_id) -> list[dict]`** — Returns submissions for a campaign, ordered by `submitted_at DESC`.
+
+- **`update_submission(client, id, fields) -> dict`** — Partial update of a submission.
+
+- **`delete_submission(client, id) -> None`** — Deletes a submission.
 
 ### `backend/scraper/fetch.py`
 
 The core scraping module. Contains all HTTP fetching, RSC payload extraction, data cleaning, and per-campaign resource enrichment.
 
-**Constants:**
-- `DISCOVER_URL = "https://contentrewards.com/discover"` — The single page containing all campaign data.
-- `HEADERS` — Browser-like User-Agent, Accept, and Accept-Language headers.
-
 **Functions:**
 
-- **`fetch_campaign_ids() -> set[str]`**
+- **`fetch_campaign_ids() -> set[str]`** — Lightweight check: fetches `/discover`, returns only the set of IDs for clipping campaigns. Used by the poll endpoint. Completes in ~1-2 seconds.
 
-  Makes a single `GET /discover` request (via `fetch_raw_campaigns()`), then returns only the set of IDs for campaigns where `campaignType == "clipping"`. Used exclusively by the `GET /api/poll` endpoint for a cheap existence check — no per-campaign requests, no DB writes, completes in ~1-2 seconds.
+- **`fetch_raw_campaigns() -> tuple[list[dict], dict]`** — Full fetch of `/discover`, extracts RSC payload, returns `featuredCampaigns` array + `mix_lookup` dict for resolving socialPlatforms references.
 
-- **`fetch_raw_campaigns() -> tuple[list[dict], dict]`**
+- **`clean_campaigns(raw, mix_lookup) -> list[dict]`** — Normalizes money fields (`$$` prefix), categories (title case), socialPlatforms (RSC reference resolution), and descriptions (`$undefined` → None).
 
-  1. Sends `GET` to `https://contentrewards.com/discover` with browser-like headers.
-  2. Uses regex to find all `self.__next_f.push([1,"..."])` script blocks in the HTML.
-  3. Finds the block containing `"initialData"`.
-  4. Decodes unicode escapes (`\uXXXX` sequences).
-  5. Uses brace-depth counting to extract the `initialData` JSON object.
-  6. Parses JSON and returns:
-     - `featuredCampaigns` array (all 240+ campaigns)
-     - `mix_lookup` dict: `{campaign_id: socialPlatforms[]}` built from `featuredMixCampaigns` (used to resolve RSC reference strings in socialPlatforms).
-
-- **`clean_campaigns(raw: list[dict], mix_lookup: dict) -> list[dict]`**
-
-  Applies all data normalization:
-  1. **Money fields** (`totalBudget`, `budgetSpent`, `pricePerView`): Strips `$$` prefix, commas, casts to float via `_parse_money()`.
-  2. **Category**: Normalizes to title case (`.strip().title()`).
-  3. **socialPlatforms**: If it's a list, keeps as-is. If it's a string (RSC reference artifact), looks up the real array from `mix_lookup` by campaign ID. Falls back to `[]`.
-  4. **Description**: Replaces `"$undefined"` RSC sentinel with `None`.
-
-- **`_get_static_details(campaign_id: str, session: requests.Session) -> dict`**
-
-  Fetches the individual campaign page (`/discover/{id}`) to extract the `staticDetails` block. This block contains a `resources[]` array with explicit resource URLs that aren't in the main feed. Parses the double-JSON-encoded RSC payload by finding `\"staticDetails\":`, brace-counting, unescaping one level of JSON string encoding, and parsing.
-
-- **`enrich_with_resources(campaigns: list[dict]) -> list[dict]`**
-
-  Fetches `/discover/{id}` for each campaign **in parallel** using `ThreadPoolExecutor(max_workers=5)`. Adds `_static_resource_urls` key to each campaign dict. Includes a 100ms sleep per request for rate limiting. Preserves original campaign order in output.
-
-- **`_parse_money(value) -> float`** — Strips `$$`, `$`, commas from money strings. Handles int/float passthrough.
-
-- **`_normalize_url(url: str) -> str`** — Prepends `https://` if no protocol prefix.
-
-- **`_static_resource_urls(static_details: dict) -> list[str]`** — Extracts and normalizes URLs from `staticDetails.resources[]`.
+- **`enrich_with_resources(campaigns) -> list[dict]`** — Fetches `/discover/{id}` for each campaign in parallel (5 workers, 100ms rate limiting) to extract `staticDetails.resources[]` URLs.
 
 ### `backend/router/filter.py`
 
-Two pure functions:
-
-- **`filter_clipping(campaigns: list[dict]) -> list[dict]`** — Returns only campaigns where `campaignType == "clipping"`. All `"ugc"` campaigns are discarded.
-
-- **`extract_resource_links(description: str | None) -> list[str]`** — Regex extraction of Google Drive, Google Docs, YouTube, and youtu.be URLs from the description text. Pattern: `https?://(?:drive\.google\.com|docs\.google\.com|youtu\.be|youtube\.com)[^\s\]\)"]*`
+- **`filter_clipping(campaigns) -> list[dict]`** — Keeps only `campaignType == "clipping"`.
+- **`extract_resource_links(description) -> list[str]`** — Regex extraction of Google Drive, Google Docs, YouTube URLs from description text.
 
 ### `backend/router/tagger.py`
 
-LLM integration for sub-niche classification.
-
-- Uses the **OpenAI Python SDK** pointed at **OpenRouter** (`base_url="https://openrouter.ai/api/v1"`).
-- Model: **`x-ai/grok-4.1-fast`** (via OpenRouter).
-- **`tag_sub_niche(title: str, description: str | None, category: str) -> str`**
-  - System prompt: "Categorize this {category} campaign into a specific 1-2 word sub-niche."
-  - User prompt includes title, category, and description.
-  - `max_tokens=10`, `temperature=0` for deterministic, concise output.
-  - Returns the raw LLM response stripped of whitespace.
-  - On any exception, returns `"Unknown"`.
+- **`tag_sub_niche(title, description, category) -> str`** — LLM call via OpenRouter (`x-ai/grok-4.1-fast`). Returns a 1-2 word sub-niche label. Falls back to `"Unknown"` on error.
 
 ### `backend/main.py`
 
-FastAPI application with all routes and the scrape orchestration logic.
+FastAPI application with all API routes, the scrape pipeline, and a background scrape loop.
+
+**Background Scrape Loop:**
+On server startup, a daemon thread launches that:
+1. Runs an initial full scrape
+2. Every 60 seconds: polls for new/ended campaigns, archives ended ones immediately
+3. If new campaigns detected → triggers a full scrape
+4. Every 15 minutes: triggers a full scrape regardless (catches budget/progress updates)
+
+**Key Functions:**
+- `run_scrape_pipeline() -> dict` — The full scrape pipeline extracted as a reusable function. Called by both the `/api/scrape` endpoint and the background loop.
+- `_scrape_loop()` — Background thread function implementing the poll/scrape cycle.
 
 **Pydantic Models:**
-- `CampaignUpdate` — Optional `internal_status: str` and `assigned_account_id: str` for PATCH.
-- `AccountCreate` — Required `niche_name: str` and `platform: str`.
+- `CampaignUpdate` — Optional `internal_status` and `assigned_account_id` for PATCH.
+- `AccountCreate` — Required `niche_name` and `platform`.
+- `SubmissionCreate` — Required `campaign_id`, `submitted_url`, `platform` with validation.
+- `SubmissionUpdate` — Optional `views_count`, `payment_status`, `actual_payout`, `notes` with validation.
 
-**Static File Serving:**
-- `app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")` — Mounted AFTER all API routes. Serves `frontend/` as static files with `html=True` so `index.html` is served at `/`.
+### `backend/services/scrape_service.py`
+
+Standalone CLI tool for manual scrape operations. Calls the backend's API via HTTP.
+
+```bash
+# Single scrape and exit
+python -m backend.services.scrape_service --once
+
+# Custom backend URL
+python -m backend.services.scrape_service --once --backend-url http://host:8000
+```
+
+This is separate from the built-in background loop. Useful for dev/testing or triggering an immediate scrape without waiting for the next poll cycle.
 
 ---
 
@@ -333,261 +358,153 @@ FastAPI application with all routes and the scrape orchestration logic.
 
 ### `POST /api/scrape`
 
-Triggers the full scrape pipeline. This is the primary data ingestion endpoint.
-
-**Response:**
+Triggers the full scrape pipeline. Returns summary:
 ```json
-{ "scraped": 142, "new": 5, "updated": 137 }
+{ "scraped": 142, "new": 5, "updated": 137, "archived": 2 }
 ```
-
-**Pipeline steps (in order):**
-1. `fetch_raw_campaigns()` — HTTP GET to ContentRewards, extract RSC payload.
-2. `clean_campaigns()` — Normalize money fields, categories, platforms, descriptions.
-3. `filter_clipping()` — Keep only `campaignType == "clipping"`.
-4. `enrich_with_resources()` — Parallel fetch of `/discover/{id}` for each campaign to get `staticDetails.resources[]`.
-5. Merge resource URLs: deduplicates static resource URLs + description-embedded URLs per campaign.
-6. `get_existing_ids()` — Fetch all existing campaign IDs from DB.
-7. For **new** campaigns only: call `tag_sub_niche()` to generate LLM sub-niche label.
-8. `upsert_new_campaigns()` + `upsert_existing_campaigns()` — New and existing campaigns are upserted in separate batches. New campaigns include `sub_niche`; existing campaigns omit it so DB values are preserved.
 
 ### `POST /api/scrape/test`
 
 Debug endpoint. Runs fetch + clean only (no filtering, no DB, no LLM). Returns count and first 3 raw campaigns.
 
-**Response:**
-```json
-{ "count": 243, "sample": [ /* first 3 campaign objects */ ] }
-```
-
 ### `GET /api/debug/raw-fields`
 
-Debug endpoint. Shows all unique keys across raw campaign objects and first 3 samples. Useful for inspecting schema changes on the ContentRewards site.
+Debug endpoint. Shows all unique keys across raw campaign objects and first 3 samples.
 
 ### `GET /api/campaigns`
 
 Returns all rows from `campaigns_clipping`, sorted by `price_per_1k_views` descending.
 
-**Response:** Array of campaign objects with snake_case keys matching the DB schema.
-
 ### `GET /api/analytics`
 
-Returns top 5 categories by total aggregate budget.
-
-**Response:**
+Returns top 5 categories by total aggregate budget:
 ```json
 [
   { "category": "Entertainment", "campaign_count": 45, "total_budget": 125000.00 },
-  { "category": "Music", "campaign_count": 32, "total_budget": 98000.00 },
   ...
 ]
 ```
 
-Aggregation is done in Python (not SQL) — fetches all `category` + `total_budget` rows and groups/sums/sorts in memory.
-
 ### `PATCH /api/campaigns/{campaign_id}`
 
-Partial update of a campaign. Used by the frontend for status changes and account assignments.
-
-**Request body (all fields optional):**
+Partial update. Used for status changes and account assignments:
 ```json
 { "internal_status": "in_progress", "assigned_account_id": "uuid-here" }
 ```
 
-**Response:** `{ "ok": true }`
-
 ### `GET /api/poll`
 
-Lightweight endpoint used by the frontend's automatic poll loop. Makes exactly **1 HTTP request** to ContentRewards (no per-campaign fetches), fetches the set of live clipping campaign IDs, compares against IDs already in the DB, and returns whether any new campaigns exist.
-
-**Response:**
+Lightweight check for new or ended campaigns. Archives ended campaigns immediately:
 ```json
-{ "has_new": false, "new_count": 0 }
+{ "has_new": false, "new_count": 0, "archived": 2 }
 ```
-
-- `has_new: true` means the frontend should trigger a full scrape.
-- Completes in ~1-2 seconds.
-- Does not modify the database.
 
 ### `GET /api/accounts`
 
-Returns all rows from the `accounts` table.
+Returns all accounts.
 
 ### `POST /api/accounts`
 
-Creates a new account (theme page).
+Creates an account: `{ "niche_name": "TechFindsDaily", "platform": "TikTok" }`
 
-**Request body:**
+### `POST /api/submissions`
+
+Creates a submission. Automatically computes `estimated_payout` from the campaign's `price_per_1k_views`:
 ```json
-{ "niche_name": "TechFindsDaily", "platform": "TikTok" }
+{
+  "campaign_id": "uuid",
+  "submitted_url": "https://tiktok.com/...",
+  "platform": "TikTok",
+  "views_count": 5000,
+  "notes": "optional"
+}
 ```
 
-**Response:** The created account object including generated `id`.
+### `GET /api/submissions/{campaign_id}`
+
+Returns all submissions for a campaign, ordered by `submitted_at DESC`.
+
+### `PATCH /api/submissions/{submission_id}`
+
+Partial update: `views_count`, `payment_status`, `actual_payout`, `notes`.
+
+### `DELETE /api/submissions/{submission_id}`
+
+Deletes a submission.
 
 ---
 
 ## Frontend — Detailed Reference
 
-The frontend is a single-page application using vanilla TypeScript (compiled to JS), Tailwind CSS via CDN, and custom CSS animations. It has a dark terminal/hacker aesthetic with a teal accent color scheme.
+The frontend is a Next.js 14 App Router application with a dark terminal/hacker aesthetic. It communicates with the FastAPI backend via a Next.js API route proxy (`/api/[...path]` → `http://localhost:8000`).
 
-### `frontend/index.html`
+### Pages
 
-The main HTML file. Loaded directly by FastAPI's static file mount at `/`.
+**Screener (`/screener`)** — The main campaign discovery page:
+- **Ticker** — Scrolling marquee showing top campaigns by price and recently discovered campaigns (with NEW badge)
+- **MarketStats** — 4 stat pills: Total Market, Avg Price/1K, Active Campaigns, Total Spent
+- **CategoryCards** — Top 5 categories by budget with animated fade-up cards
+- **QuickFilters** — Pills: All, Highest Paying (top 20), New Today (24h), Nearly Full (80%+), Has Resources
+- **FilterBar** — Collapsible panel with search (200ms debounce), category/status/platform checkboxes, price/budget range sliders, active filter count badge, CLEAR button
+- **CampaignGrid** — Sortable table with columns: Thumbnail, Title/Brand, Category/Sub-Niche, Price/1K, Budget (progress bar), Platforms, Resources, Status (badge), Account, Action ("Manage" link to workspace)
+- **Skeleton loading** — Shimmer placeholders shown while data loads
 
-**Layout structure (top to bottom):**
+**Workspace (`/workspace`)** — Campaign management and submission tracking:
+- **CampaignList** (left panel, 320px) — Searchable, filterable list sorted by status priority then price. Status tabs: All / Active / New / Done
+- **CampaignDetail** (right panel) — When a campaign is selected:
+  - Header with thumbnail, title, brand, category/sub-niche badges, platform badges, external link
+  - Stats grid: Price/1K, Total Budget, Spent (with progress bar), Remaining
+  - **ManagementControls** — Status dropdown, account assignment dropdown, save button, account creation form
+  - Description + resource links (open in new tab)
+  - **SubmissionTracker** — Add submission form, mini-table of submissions with inline status changes, summary bar (submitted count, earned, pending)
+  - **PayoutCalculator** — Estimate payouts at different view levels (1K, 5K, 10K, 50K, 100K)
+- Supports deep linking: `/workspace?id={uuid}` auto-selects the campaign
 
-1. **Scan-line overlay** — A fixed full-screen `<div>` with a faint repeating linear gradient that simulates CRT scan lines. `pointer-events: none`, `z-index: 9999`.
+### Components
 
-2. **Toast container** — Fixed position `top-16 right-6 z-50`. Toast notifications are appended here dynamically by `app.js`.
+**Sidebar** — Collapsible (56px collapsed, 200px expanded) with hover expand and pin toggle (persisted to localStorage). Navigation links with active route highlighting. Sync status footer showing a green pulsing dot and last sync timestamp.
 
-3. **Sticky header** (`<header>`) — `sticky top-0 z-40`. Contains:
-   - "CAMPAIGN RADAR" logo text (teal, JetBrains Mono)
-   - "Intelligence" label badge
-   - Real-time clock display (updates every second)
-   - **Last-sync label** (`#last-sync`) — hidden until first scrape completes; shows `SYNCED HH:MM:SS · NEXT HH:MM:SS` after any successful scrape (manual or auto), where NEXT indicates the next scheduled periodic scrape
-   - Dark/light mode toggle button (☀/☾ icon, persists to `localStorage`)
-   - "RUN SCRAPE" button — triggers `POST /api/scrape`
-   - Header height: **51px** (important for sticky `<th>` offset below)
+**Toast System** — Fixed position notifications (top-right). Types: success (green), error (red), info (blue). Auto-dismiss after 3 seconds.
 
-4. **Scrape log** — Hidden by default. Appears below header when a scrape is running. Shows progress text. Auto-hides 8 seconds after scrape completes.
+### State Management
 
-5. **Market Overview section** — "Analytics" cards. A 5-column grid showing top 5 categories by budget. Each card displays: category name, total budget (formatted as $XXK/$X.XM), and campaign count. Cards have staggered fade-up animation on load.
+**AppContext** (`context/AppContext.tsx`) — Global React context providing:
+- `campaigns`, `accounts`, `analytics` — Fetched on mount
+- `lastScrapeTime` — Derived from the most recent `scraped_at` in campaign data
+- `isLoading` — True during initial data fetch
+- `refreshCampaigns()`, `refreshAnalytics()`, `refreshAccounts()` — Manual refresh functions
+- **Auto-refresh** — Campaigns and analytics refresh every 60 seconds to stay in sync with backend-driven scrapes
 
-6. **Add Account bar** — Inline form with: text input for niche name, platform dropdown (YouTube/TikTok/Instagram/Twitter/Facebook), ADD button. Creates entries in the `accounts` table.
+### Styling & Theme
 
-7. **Filter bar** — A top row with search input, active filter count badge, FILTERS toggle button, and CLEAR button. Below it, a collapsible 3-column panel with:
-   - **Category** — Checkbox labels dynamically populated from campaign data
-   - **Status** — Checkbox labels: new, in_progress, completed, rejected
-   - **Platforms** — Checkbox labels dynamically populated from campaign data
-   - **Price/1K** — Min/max range sliders with live label showing current range
-   - **Budget** — Min/max range sliders with live label showing current range
-   - **Account** — Dropdown populated from the accounts list
-   All filters apply client-side in real-time. Search is debounced at 200ms.
+Terminal-themed dark UI with custom Tailwind color palette:
 
-8. **Campaign Grid section** — The main data table in a bordered container.
-   - Table wrapper `<div>` uses `overflow-x-clip` (not `overflow-x-auto`) so that `position: sticky` on `<th>` elements works against the page viewport rather than creating a nested scroll container.
-   - **9 sticky column headers** (`<th>`) with `sticky top-[51px] z-10` — pins below the 51px header on scroll.
-   - Columns: Thumbnail | Title/Brand | Category/Sub-Niche | Price/1K | Budget (progress bar) | Platforms | Resources | Status | Account
-   - Thumbnail and title are clickable links to the campaign's page on ContentRewards (`https://contentrewards.com/discover/{id}`, opens in new tab). Title shows a teal hover color for visual feedback.
+| Token | Value | Usage |
+|-------|-------|-------|
+| `terminal-bg` | `#0a0e17` | Page background |
+| `terminal-surface` | `#111827` | Cards, panels |
+| `terminal-surface2` | `#1a2332` | Inputs, badges, deeper surfaces |
+| `terminal-border` | `#1e2d4a` | Borders |
+| `terminal-accent` | `#00d4aa` | Primary teal accent |
+| `terminal-accent-dim` | `#00a88a` | Dimmer teal |
+| `terminal-amber` | `#f59e0b` | Category labels, warnings |
+| `terminal-muted` | `#6b7a99` | Secondary text |
 
-9. **Footer status bar** — Fixed bottom. Shows campaign count (with filter ratio when filters active) on left, clock on right.
+**Animations:**
+- `fadeUp` — Cards slide up + fade in
+- `pulseGlow` — Teal glow pulse
+- `flashGreen` — Brief green flash on row update
+- `shimmer` — Skeleton loading gradient animation
+- `toastIn/toastOut` — Toast slide in/out
+- `tickerScroll` — Infinite marquee scroll
 
-**Tailwind custom theme** (configured inline via `tailwind.config`):
-
-```javascript
-colors: {
-  terminal: {
-    bg: '#0a0e17',        // Page background (very dark navy)
-    surface: '#111827',    // Card/header/footer background
-    surface2: '#1a2332',   // Deeper surface for inputs/badges
-    border: '#1e2d4a',     // Border color
-    accent: '#00d4aa',     // Primary teal accent
-    'accent-dim': '#00a88a', // Dimmer teal
-    amber: '#f59e0b',      // Category badges, section labels
-    muted: '#6b7a99',      // Secondary text
-  }
-}
-```
-
-### `frontend/app.ts` / `app.js`
-
-`app.ts` is the TypeScript source. `app.js` is the compiled output that the browser loads. They contain identical logic.
-
-**TypeScript Interfaces:**
-- `Campaign` — 15 fields matching the DB schema (all nullable except `id`)
-- `AnalyticsItem` — `{ category, campaign_count, total_budget }`
-- `Account` — `{ id, niche_name, platform }`
-- `FilterState` — `{ search, categories: Set, statuses: Set, platforms: Set, priceMin, priceMax, budgetMin, budgetMax, accountId }`
-
-**Global State:**
-- `accounts: Account[]` — In-memory cache of all accounts. Populated on page load, updated when new accounts are created. Used to render account assignment dropdowns in every table row.
-- `allCampaigns: Campaign[]` — Full unfiltered dataset from the last fetch. Used as the source for client-side filtering.
-- `filters: FilterState` — Current filter state. Updated by UI controls, consumed by `applyFilters()`.
-- `lastScrapeTime: Date | null` — Timestamp of the most recent successful scrape (manual or auto). Used to update the header sync label.
-- `pollTimer: ReturnType<typeof setInterval> | null` — Handle for the active poll interval. Cleared during any scrape and restarted afterward.
-- `POLL_INTERVAL_MS = 60_000` — Poll frequency constant (60 seconds).
-- `scrapeTimer: ReturnType<typeof setInterval> | null` — Handle for the periodic full-scrape interval.
-- `FULL_SCRAPE_INTERVAL_MS = 15 * 60_000` — Periodic full scrape frequency (15 minutes).
-- `isScraping: boolean` — Guard flag preventing concurrent scrapes (poll-triggered, periodic, or manual).
-
-**Key Functions:**
-
-| Function | Description |
-|----------|-------------|
-| `showToast(message, type)` | Creates a temporary notification (success/error/info). Slides in from right, auto-removes after 3s. |
-| `updateClock()` | Updates header + footer clocks every 1 second (HH:MM:SS, 24h format). |
-| `apiFetch<T>(path, options)` | Generic fetch wrapper. Throws on non-OK responses with status + body text. |
-| `fetchAnalytics()` | `GET /api/analytics` → `renderAnalytics()`. |
-| `renderAnalytics(items)` | Renders 5 category cards with budget, count, staggered fade-up animation. |
-| `fetchAccounts()` | `GET /api/accounts` → updates global `accounts[]` → `refreshAccountDropdowns()`. |
-| `refreshAccountDropdowns()` | Updates all `.account-select` dropdowns in the table with current accounts list. |
-| `buildAccountOptions(selectedId)` | Generates `<option>` HTML for account dropdowns. Includes "— none —" default. |
-| `addAccount()` | Reads niche name + platform inputs → `POST /api/accounts` → updates local state + dropdowns. |
-| `applyTheme(dark)` | Toggles `light-mode` class on body, updates icon (☀/☾), persists to `localStorage`. |
-| `fetchCampaigns()` | `GET /api/campaigns` → stores in `allCampaigns` → `populateFilterOptions()` → `applyFilters()`. |
-| `populateFilterOptions()` | Builds category/platform checkboxes from data, sets slider ranges, populates account dropdown. |
-| `applyFilters()` | Filters `allCampaigns` through all active criteria → `renderCampaigns(filtered)`. Updates status bar with "X / Y campaigns". |
-| `updateFilterCount()` | Counts active filter groups, shows/hides badge and CLEAR button. |
-| `clearAllFilters()` | Resets all filter state, unchecks checkboxes, resets sliders, clears search → `applyFilters()`. |
-| `renderCampaigns(campaigns)` | Clears tbody, builds all rows via `buildRow()`, shows table. |
-| `buildRow(c)` | Builds a full `<tr>` for one campaign. Thumbnail and title are clickable links to `https://contentrewards.com/discover/{id}` (opens in new tab). Also includes: category badge + sub-niche, price/1K (teal, monospace), budget progress bar (color-coded: green ≤50%, amber 51-80%, red >80%) with spent/total text, platform badges, resource link buttons ("Link 1", "Link 2", etc. opening in new tabs), status dropdown, account assignment dropdown. |
-| `updateStatus(id, status)` | `PATCH /api/campaigns/{id}` with `internal_status`. |
-| `updateAccount(id, accountId)` | `PATCH /api/campaigns/{id}` with `assigned_account_id`. |
-| `startPolling()` | Clears any existing poll timer, fires an immediate poll, and starts a new `setInterval` for `pollForUpdates` every 60 seconds. |
-| `stopPolling()` | Clears and nulls the poll timer. Called at the start of any scrape (manual or auto) to prevent overlapping requests. |
-| `startPeriodicScrape()` | Clears any existing periodic scrape timer and starts a new `setInterval` that calls `runScrape(true)` every 15 minutes. Logs the scheduled time to the console. |
-| `stopPeriodicScrape()` | Clears and nulls the periodic scrape timer. |
-| `pollForUpdates()` | Skips if `isScraping` is true. Calls `GET /api/poll`. If `has_new` is true, triggers `runScrape(true)`. Silently swallows errors so poll failures are invisible to the user. |
-| `updateSyncLabel()` | Reads `lastScrapeTime`, formats as `SYNCED HH:MM:SS · NEXT HH:MM:SS` (24h, where NEXT = lastScrapeTime + 15min), writes it to `#last-sync`, and removes the `hidden` class. No-op if `lastScrapeTime` is null. |
-| `runScrape(auto?)` | Accepts optional `auto: boolean = false`. Returns early if `isScraping` is true (prevents concurrent scrapes). Both modes: call `stopPolling()` at start, `startPolling()` + `startPeriodicScrape()` in `finally` (resets the 15-min countdown after every scrape). Manual mode: disables button, shows scrape log, shows toasts on success/error. Auto mode: completely silent — no toasts, no UI changes. Both modes on success: refresh campaigns + analytics, set `lastScrapeTime`, call `updateSyncLabel()`. |
-| `flashRow(id)` | Applies green flash animation to a table row after successful update. |
-| `formatCurrency(n)` | Formats numbers: `≥1M → $X.XM`, `≥1K → $X.XK`, else `$X`. |
-| `escHtml(s)` | Escapes `&`, `<`, `>`, `"` for safe HTML insertion. |
-| `escAttr(s)` | Escapes `"` and `'` for safe attribute insertion. |
-
-**Event Handling:**
-- Uses **event delegation** on `document` for `change` events. Detects `.status-select` and `.account-select` changes by CSS class, reads `data-id` attribute for campaign UUID, and fires the appropriate PATCH request.
-- Direct listeners on `btnScrape` (click → `runScrape`), `btnAddAccount` (click → `addAccount`), `btnTheme` (click → toggle dark/light mode).
-- **Filter events:** Toggle button shows/hides filter panel + rotates chevron. Search input is debounced (200ms). Category/status/platform checkboxes use event delegation per container. Price/budget sliders clamp min ≤ max on `input` event. Account dropdown on `change`. CLEAR button resets all filters.
-
-**Initialization:**
-```javascript
-Promise.all([fetchAnalytics(), fetchAccounts(), fetchCampaigns()]);
-startPolling();
-startPeriodicScrape();
-```
-All three data fetches run in parallel on page load, then both the 60-second poll loop and the 15-minute periodic full scrape timer start immediately.
-
-**Timer Summary:**
-
-| Timer | Interval | Purpose | Resets after scrape? |
-|-------|----------|---------|---------------------|
-| `pollTimer` | 60s | Detect new campaigns (lightweight `GET /api/poll`) | Yes |
-| `scrapeTimer` | 15 min | Full data refresh — budgets, progress, etc. (`POST /api/scrape`) | Yes |
-
-Both timers reset after every scrape (manual, poll-triggered, or periodic) to prevent redundant requests shortly after a scrape completes.
-
-### `frontend/styles.css`
-
-Custom CSS beyond Tailwind utilities:
-
-- **Scan-line overlay** (`.scan-lines`) — Fixed full-screen with faint teal repeating gradient. Hidden in light mode.
-- **Animations:**
-  - `fadeUp` — Cards slide up + fade in (0.4s).
-  - `pulseGlow` — Teal glow pulse on scrape button while active (1.2s infinite).
-  - `flashGreen` — Brief green background flash on row update (0.8s).
-  - `progressFill` — Budget progress bars animate from 0 width (0.6s).
-  - `toastIn` / `toastOut` — Toasts slide in/out from right (0.3s).
-- **Custom scrollbar** — Thin (6px), dark track (`#0a0e17`), subtle thumb (`#1e2d4a`). Adapts in light mode.
-- **Range sliders** — Custom styled track (4px, `#1e2d4a`) and thumb (14px teal circle with glow). Both `-webkit-slider-thumb` and `-moz-range-thumb` variants. Adapts in light mode.
-- **Filter panel** — Chevron rotation transition (`.filter-chevron.open` rotates 180°).
-- **Light mode** (`body.light-mode`) — Comprehensive CSS overrides for all `terminal-*` Tailwind utilities: backgrounds flip to white/light gray, text to dark navy, borders to soft gray, accent colors adjusted for contrast. Scan-lines hidden. Scrollbar and range sliders adapted. Row hover uses light gray instead of dark overlay. Preference persisted via `localStorage`.
-- **`.hidden`** — `display: none !important` utility.
+**Scan-line overlay** — Fixed full-screen div with faint teal repeating gradient simulating CRT scan lines (`pointer-events: none`, `z-index: 9999`).
 
 ---
 
 ## Scrape Pipeline — End-to-End Flow
 
-When the user clicks "RUN SCRAPE" (or calls `POST /api/scrape`):
+When a scrape is triggered (by the background loop or `POST /api/scrape`):
 
 ```
 1. HTTP GET contentrewards.com/discover
@@ -627,13 +544,38 @@ When the user clicks "RUN SCRAPE" (or calls `POST /api/scrape`):
        ├─ Returns: "Mobile Game", "Skincare", "Crypto Tool", etc.
        └─ Fallback on error: "Unknown"
 
-10. Upsert campaigns to Supabase in two separate batches
-    ├─ upsert_new_campaigns(): new rows with sub_niche included
-    └─ upsert_existing_campaigns(): existing rows WITHOUT sub_niche column
-       (prevents PostgreSQL batch-column-normalization from NULLing sub_niche)
+10. Upsert campaigns to Supabase in two batches:
+    ├─ upsert_new_campaigns(): new rows with LLM-generated sub_niche
+    └─ upsert_existing_campaigns(): preserves existing sub_niche + user fields
 
-11. Return { scraped, new, updated } counts
+11. Archive removed campaigns (no longer live on ContentRewards)
+
+12. Return { scraped, new, updated, archived } counts
 ```
+
+---
+
+## Background Scrape Service
+
+Scraping is fully automated via a background thread that starts with the backend server. **There is no scrape button in the frontend** — scraping is a backend-only operation.
+
+**Behavior on server start:**
+1. Runs an **initial full scrape** immediately
+2. Enters a **poll loop** (every 60 seconds):
+   - Fetches live campaign IDs from ContentRewards
+   - Compares against DB — detects new campaigns and ended campaigns
+   - **Archives ended campaigns immediately** (no need to wait for full scrape)
+   - If new campaigns detected → triggers a full scrape
+   - If 15 minutes since last full scrape → triggers a full scrape (catches budget/progress updates)
+
+**Frontend auto-refresh:**
+The frontend refreshes campaign and analytics data every 60 seconds, keeping the UI in sync with backend-driven scrapes without any user action.
+
+**Manual scrape (dev/testing):**
+```bash
+python -m backend.services.scrape_service --once
+```
+This hits `POST /api/scrape` on the running backend and exits.
 
 ---
 
@@ -682,14 +624,17 @@ These are critical implementation details for anyone modifying the scraper:
 ### Prerequisites
 
 - Python 3.11+
-- Node.js (only needed if modifying TypeScript)
-- A Supabase project with the `campaigns_clipping` and `accounts` tables created
+- Node.js 18+
+- A Supabase project with the required tables created (see [Database Schema](#database-schema))
 
 ### Install Dependencies
 
 ```bash
 cd cr-farm-project
 pip install -r requirements.txt
+
+cd cr-frontend
+npm install
 ```
 
 ### Create Database Tables
@@ -721,6 +666,22 @@ CREATE TABLE accounts (
   niche_name text NOT NULL,
   platform text NOT NULL
 );
+
+CREATE TABLE submissions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  campaign_id uuid NOT NULL REFERENCES campaigns_clipping(id) ON DELETE CASCADE,
+  account_id uuid REFERENCES accounts(id) ON DELETE SET NULL,
+  submitted_url text NOT NULL,
+  platform text NOT NULL,
+  views_count integer DEFAULT 0,
+  payment_status text DEFAULT 'pending'
+    CHECK (payment_status IN ('pending', 'approved', 'paid', 'rejected')),
+  estimated_payout numeric(10,2),
+  actual_payout numeric(10,2),
+  notes text,
+  submitted_at timestamptz DEFAULT now(),
+  updated_at timestamptz DEFAULT now()
+);
 ```
 
 ### Configure Environment
@@ -734,47 +695,44 @@ LLM_API_KEY=sk-or-v1-your-openrouter-key
 PORT=8000
 ```
 
-### Start the Server
-
-```bash
-uvicorn backend.main:app --reload --port 8000
+Create `cr-frontend/.env.local`:
+```env
+NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
-Open `http://localhost:8000` in a browser. Click "RUN SCRAPE" to populate the database.
+### Start the Application
 
----
-
-## TypeScript Compilation
-
-The frontend source of truth is `app.ts`. The browser loads the compiled `app.js`. To recompile after editing `app.ts`:
-
+**Terminal 1 — Backend** (includes automatic scraping):
 ```bash
 cd cr-farm-project
-npx tsc --project frontend/tsconfig.json
+uvicorn backend.main:app --reload --port 8000
+```
+The backend starts, runs an initial scrape, then polls every 60 seconds for changes.
+
+**Terminal 2 — Frontend:**
+```bash
+cd cr-farm-project/cr-frontend
+npm run dev
 ```
 
-The `tsconfig.json` is in the `frontend/` directory. TypeScript is a dev dependency in `package.json`.
+Open `http://localhost:3000` in a browser. The dashboard auto-populates with campaign data.
 
 ---
 
 ## Current Limitations & Known Constraints
 
-1. **Browser-based timers (not push)** — The frontend runs two timers: a 60-second poll (`GET /api/poll`) for new-campaign detection and a 15-minute periodic full scrape (`POST /api/scrape`) for data refresh. Both run in the browser tab — if the tab is closed, both stop. There is no server-side scheduler, cron job, or webhook trigger.
+1. **No authentication** — The dashboard and all API endpoints are unprotected. Anyone with network access to the server can read/modify data.
 
-2. **No authentication** — The dashboard and all API endpoints are unprotected. Anyone with network access to the server can read/modify data.
+2. **No websocket/SSE for scrape progress** — The scrape runs synchronously in a single HTTP request. Long scrapes (~2-3 minutes due to per-campaign fetching) may appear to hang.
 
-3. **No websocket/SSE for scrape progress** — The scrape runs synchronously in a single HTTP request. The frontend shows "SCRAPING..." but has no real-time progress updates. Long scrapes (~2-3 minutes due to per-campaign fetching) may appear to hang.
+3. **Supabase client per request** — `get_client()` creates a new Supabase client on every API call. There is no connection pooling or singleton pattern.
 
-4. **Supabase client per request** — `get_client()` creates a new Supabase client on every API call. There is no connection pooling or singleton pattern.
+4. **Analytics aggregation in Python** — The `GET /api/analytics` endpoint fetches all rows and aggregates in Python rather than using SQL `GROUP BY`. This works fine at current scale (~150-250 campaigns) but would not scale to thousands.
 
-5. **Analytics aggregation in Python** — The `GET /api/analytics` endpoint fetches all rows and aggregates in Python rather than using SQL `GROUP BY`. This works fine at current scale (~150-250 campaigns) but would not scale to thousands.
+5. **LLM tagging is sequential** — Sub-niche tagging for new campaigns is done one-at-a-time in a loop (not batched or parallelized), adding latency proportional to the number of new campaigns.
 
-6. **No column sorting on frontend** — The campaign table is rendered in the order returned by the API (price/1K descending). Client-side filtering and search are available via the filter bar, but there is no clickable column sorting.
+6. **No error retry logic** — Failed HTTP requests (to ContentRewards or OpenRouter) are not retried. A single failure during enrichment silently results in empty resource links for that campaign.
 
-7. **LLM tagging is sequential** — Sub-niche tagging for new campaigns is done one-at-a-time in a loop (not batched or parallelized), adding latency proportional to the number of new campaigns.
+7. **Rate limiting is minimal** — Per-campaign detail fetching uses 5 parallel workers with 100ms sleep. There is no exponential backoff or circuit breaker if ContentRewards rate-limits requests.
 
-8. **No error retry logic** — Failed HTTP requests (to ContentRewards or OpenRouter) are not retried. A single failure during enrichment silently results in empty resource links for that campaign.
-
-9. **Rate limiting is minimal** — Per-campaign detail fetching uses 5 parallel workers with 100ms sleep. There is no exponential backoff or circuit breaker if ContentRewards rate-limits requests.
-
-10. **No data validation on frontend** — Campaign data from the API is rendered directly. Malformed data (e.g., null where a number is expected) could cause rendering issues.
+8. **Background scrape thread** — The scrape loop runs in a Python daemon thread, not a dedicated task queue. If the thread crashes, it won't restart until the server is restarted.

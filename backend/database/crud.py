@@ -144,3 +144,38 @@ def get_archived_campaigns(client) -> list[dict]:
         .execute()
     )
     return result.data
+
+
+# ── Submission CRUD ──────────────────────────────────────────────
+
+def create_submission(client, data: dict) -> dict:
+    result = client.table("submissions").insert(data).execute()
+    return result.data[0]
+
+
+def get_submissions_for_campaign(client, campaign_id: str) -> list[dict]:
+    result = (
+        client.table("submissions")
+        .select("*")
+        .eq("campaign_id", campaign_id)
+        .order("submitted_at", desc=True)
+        .execute()
+    )
+    return result.data
+
+
+def update_submission(client, submission_id: str, fields: dict) -> dict:
+    fields["updated_at"] = datetime.now(timezone.utc).isoformat()
+    result = (
+        client.table("submissions")
+        .update(fields)
+        .eq("id", submission_id)
+        .execute()
+    )
+    if not result.data:
+        raise ValueError(f"No submission found with id {submission_id}")
+    return result.data[0]
+
+
+def delete_submission(client, submission_id: str) -> None:
+    client.table("submissions").delete().eq("id", submission_id).execute()

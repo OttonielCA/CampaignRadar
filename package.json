@@ -1,5 +1,7 @@
 {
-  "devDependencies": {
-    "typescript": "^5.9.3"
-  }
+  "name": "cr-farm-project",
+  "private": true,
+  "workspaces": [
+    "cr-frontend"
+  ]
 }
