@@ -50,6 +50,9 @@ let allCampaigns: Campaign[] = [];
 let lastScrapeTime: Date | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 const POLL_INTERVAL_MS = 60_000;
+let scrapeTimer: ReturnType<typeof setInterval> | null = null;
+const FULL_SCRAPE_INTERVAL_MS = 15 * 60_000; // 15 minutes
+let isScraping = false;
 const filters: FilterState = {
   search: "",
   categories: new Set(),
@@ -484,6 +487,7 @@ async function updateAccount(id: string, accountId: string): Promise<void> {
 
 function startPolling(): void {
   if (pollTimer !== null) clearInterval(pollTimer);
+  pollForUpdates();                                    // fire immediately on start
   pollTimer = setInterval(pollForUpdates, POLL_INTERVAL_MS);
 }
 
@@ -494,14 +498,34 @@ function stopPolling(): void {
   }
 }
 
+function startPeriodicScrape(): void {
+  if (scrapeTimer !== null) clearInterval(scrapeTimer);
+  const nextAt = new Date(Date.now() + FULL_SCRAPE_INTERVAL_MS).toLocaleTimeString("en-US", { hour12: false });
+  console.log(`[PeriodicScrape] Scheduled next full scrape at ${nextAt} (in ${FULL_SCRAPE_INTERVAL_MS / 1000}s)`);
+  scrapeTimer = setInterval(() => {
+    console.log("[PeriodicScrape] Firing automatic full scrape");
+    runScrape(true);
+  }, FULL_SCRAPE_INTERVAL_MS);
+}
+
+function stopPeriodicScrape(): void {
+  if (scrapeTimer !== null) {
+    clearInterval(scrapeTimer);
+    scrapeTimer = null;
+  }
+}
+
 function updateSyncLabel(): void {
   if (!lastScrapeTime) return;
   const t = lastScrapeTime.toLocaleTimeString("en-US", { hour12: false });
-  lastSync.textContent = `SYNCED ${t}`;
+  const next = new Date(lastScrapeTime.getTime() + FULL_SCRAPE_INTERVAL_MS);
+  const nt = next.toLocaleTimeString("en-US", { hour12: false });
+  lastSync.textContent = `SYNCED ${t} · NEXT ${nt}`;
   lastSync.classList.remove("hidden");
 }
 
 async function pollForUpdates(): Promise<void> {
+  if (isScraping) return;
   try {
     const result = await apiFetch<{ has_new: boolean; new_count: number }>("/api/poll");
     console.log(`[Poll] has_new=${result.has_new}, new_count=${result.new_count}`);
@@ -518,6 +542,8 @@ async function pollForUpdates(): Promise<void> {
 // ── Scrape ────────────────────────────────────────────────────────────────────
 
 async function runScrape(auto = false): Promise<void> {
+  if (isScraping) return;
+  isScraping = true;
   stopPolling();
 
   if (!auto) {
@@ -526,8 +552,6 @@ async function runScrape(auto = false): Promise<void> {
     btnScrape.classList.add("scrape-active");
     scrapeLog.classList.remove("hidden");
     scrapeLog.textContent = "Starting scrape…\n";
-  } else {
-    showToast("Auto-sync: new campaigns detected, updating…", "info");
   }
 
   try {
@@ -536,15 +560,16 @@ async function runScrape(auto = false): Promise<void> {
       scrapeLog.textContent += `Done! scraped=${result.scraped}  new=${result.new}  updated=${result.updated}  archived=${result.archived}\n`;
     }
     const archivedMsg = result.archived > 0 ? `, ${result.archived} archived` : "";
-    showToast(`Sync complete: ${result.scraped} campaigns (${result.new} new${archivedMsg})`, "success");
+    if (!auto) showToast(`Sync complete: ${result.scraped} campaigns (${result.new} new${archivedMsg})`, "success");
     await fetchCampaigns();
     await fetchAnalytics();
     lastScrapeTime = new Date();
     updateSyncLabel();
   } catch (e) {
     if (!auto) scrapeLog.textContent += `Error: ${e}\n`;
-    showToast(`Scrape failed: ${e}`, "error");
+    if (!auto) showToast(`Scrape failed: ${e}`, "error");
   } finally {
+    isScraping = false;
     if (!auto) {
       btnScrape.disabled = false;
       btnScrape.textContent = "▶ RUN SCRAPE";
@@ -552,6 +577,7 @@ async function runScrape(auto = false): Promise<void> {
       setTimeout(() => scrapeLog.classList.add("hidden"), 8000);
     }
     startPolling();
+    startPeriodicScrape();
   }
 }
 
@@ -678,3 +704,4 @@ function escAttr(s: string): string {
 
 Promise.all([fetchAnalytics(), fetchAccounts(), fetchCampaigns()]);
 startPolling();
+startPeriodicScrape();

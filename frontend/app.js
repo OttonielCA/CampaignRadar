@@ -6,6 +6,9 @@ let allCampaigns = [];
 let lastScrapeTime = null;
 let pollTimer = null;
 const POLL_INTERVAL_MS = 60000;
+let scrapeTimer = null;
+const FULL_SCRAPE_INTERVAL_MS = 15 * 60000; // 15 minutes
+let isScraping = false;
 const filters = {
     search: "",
     categories: new Set(),
@@ -399,6 +402,7 @@ async function updateAccount(id, accountId) {
 function startPolling() {
     if (pollTimer !== null)
         clearInterval(pollTimer);
+    pollForUpdates(); // fire immediately on start
     pollTimer = setInterval(pollForUpdates, POLL_INTERVAL_MS);
 }
 function stopPolling() {
@@ -407,26 +411,52 @@ function stopPolling() {
         pollTimer = null;
     }
 }
+function startPeriodicScrape() {
+    if (scrapeTimer !== null)
+        clearInterval(scrapeTimer);
+    const nextAt = new Date(Date.now() + FULL_SCRAPE_INTERVAL_MS).toLocaleTimeString("en-US", { hour12: false });
+    console.log(`[PeriodicScrape] Scheduled next full scrape at ${nextAt} (in ${FULL_SCRAPE_INTERVAL_MS / 1000}s)`);
+    scrapeTimer = setInterval(() => {
+        console.log("[PeriodicScrape] Firing automatic full scrape");
+        runScrape(true);
+    }, FULL_SCRAPE_INTERVAL_MS);
+}
+function stopPeriodicScrape() {
+    if (scrapeTimer !== null) {
+        clearInterval(scrapeTimer);
+        scrapeTimer = null;
+    }
+}
 function updateSyncLabel() {
     if (!lastScrapeTime)
         return;
     const t = lastScrapeTime.toLocaleTimeString("en-US", { hour12: false });
-    lastSync.textContent = `SYNCED ${t}`;
+    const next = new Date(lastScrapeTime.getTime() + FULL_SCRAPE_INTERVAL_MS);
+    const nt = next.toLocaleTimeString("en-US", { hour12: false });
+    lastSync.textContent = `SYNCED ${t} · NEXT ${nt}`;
     lastSync.classList.remove("hidden");
 }
 async function pollForUpdates() {
+    if (isScraping)
+        return;
     try {
         const result = await apiFetch("/api/poll");
+        console.log(`[Poll] has_new=${result.has_new}, new_count=${result.new_count}`);
         if (result.has_new) {
+            console.log(`[Poll] Triggering auto-scrape for ${result.new_count} new campaign(s)`);
             await runScrape(true);
         }
     }
-    catch {
+    catch (err) {
+        console.error("[Poll] Failed:", err);
         // silent — poll errors don't interrupt the user
     }
 }
 // ── Scrape ────────────────────────────────────────────────────────────────────
 async function runScrape(auto = false) {
+    if (isScraping)
+        return;
+    isScraping = true;
     stopPolling();
     if (!auto) {
         btnScrape.disabled = true;
@@ -435,15 +465,14 @@ async function runScrape(auto = false) {
         scrapeLog.classList.remove("hidden");
         scrapeLog.textContent = "Starting scrape…\n";
     }
-    else {
-        showToast("Auto-sync: new campaigns detected, updating…", "info");
-    }
     try {
         const result = await apiFetch("/api/scrape", { method: "POST" });
         if (!auto) {
-            scrapeLog.textContent += `Done! scraped=${result.scraped}  new=${result.new}  updated=${result.updated}\n`;
+            scrapeLog.textContent += `Done! scraped=${result.scraped}  new=${result.new}  updated=${result.updated}  archived=${result.archived}\n`;
         }
-        showToast(`Sync complete: ${result.scraped} campaigns (${result.new} new)`, "success");
+        const archivedMsg = result.archived > 0 ? `, ${result.archived} archived` : "";
+        if (!auto)
+            showToast(`Sync complete: ${result.scraped} campaigns (${result.new} new${archivedMsg})`, "success");
         await fetchCampaigns();
         await fetchAnalytics();
         lastScrapeTime = new Date();
@@ -452,9 +481,11 @@ async function runScrape(auto = false) {
     catch (e) {
         if (!auto)
             scrapeLog.textContent += `Error: ${e}\n`;
-        showToast(`Scrape failed: ${e}`, "error");
+        if (!auto)
+            showToast(`Scrape failed: ${e}`, "error");
     }
     finally {
+        isScraping = false;
         if (!auto) {
             btnScrape.disabled = false;
             btnScrape.textContent = "▶ RUN SCRAPE";
@@ -462,6 +493,7 @@ async function runScrape(auto = false) {
             setTimeout(() => scrapeLog.classList.add("hidden"), 8000);
         }
         startPolling();
+        startPeriodicScrape();
     }
 }
 // ── Event delegation ──────────────────────────────────────────────────────────
@@ -581,3 +613,4 @@ function escAttr(s) {
 // ── Init ──────────────────────────────────────────────────────────────────────
 Promise.all([fetchAnalytics(), fetchAccounts(), fetchCampaigns()]);
 startPolling();
+startPeriodicScrape();

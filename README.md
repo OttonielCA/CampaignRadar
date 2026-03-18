@@ -443,7 +443,7 @@ The main HTML file. Loaded directly by FastAPI's static file mount at `/`.
    - "CAMPAIGN RADAR" logo text (teal, JetBrains Mono)
    - "Intelligence" label badge
    - Real-time clock display (updates every second)
-   - **Last-sync label** (`#last-sync`) — hidden until first scrape completes; shows `SYNCED HH:MM:SS` after any successful scrape (manual or auto)
+   - **Last-sync label** (`#last-sync`) — hidden until first scrape completes; shows `SYNCED HH:MM:SS · NEXT HH:MM:SS` after any successful scrape (manual or auto), where NEXT indicates the next scheduled periodic scrape
    - Dark/light mode toggle button (☀/☾ icon, persists to `localStorage`)
    - "RUN SCRAPE" button — triggers `POST /api/scrape`
    - Header height: **51px** (important for sticky `<th>` offset below)
@@ -505,6 +505,9 @@ colors: {
 - `lastScrapeTime: Date | null` — Timestamp of the most recent successful scrape (manual or auto). Used to update the header sync label.
 - `pollTimer: ReturnType<typeof setInterval> | null` — Handle for the active poll interval. Cleared during any scrape and restarted afterward.
 - `POLL_INTERVAL_MS = 60_000` — Poll frequency constant (60 seconds).
+- `scrapeTimer: ReturnType<typeof setInterval> | null` — Handle for the periodic full-scrape interval.
+- `FULL_SCRAPE_INTERVAL_MS = 15 * 60_000` — Periodic full scrape frequency (15 minutes).
+- `isScraping: boolean` — Guard flag preventing concurrent scrapes (poll-triggered, periodic, or manual).
 
 **Key Functions:**
 
@@ -529,11 +532,13 @@ colors: {
 | `buildRow(c)` | Builds a full `<tr>` for one campaign. Thumbnail and title are clickable links to `https://contentrewards.com/discover/{id}` (opens in new tab). Also includes: category badge + sub-niche, price/1K (teal, monospace), budget progress bar (color-coded: green ≤50%, amber 51-80%, red >80%) with spent/total text, platform badges, resource link buttons ("Link 1", "Link 2", etc. opening in new tabs), status dropdown, account assignment dropdown. |
 | `updateStatus(id, status)` | `PATCH /api/campaigns/{id}` with `internal_status`. |
 | `updateAccount(id, accountId)` | `PATCH /api/campaigns/{id}` with `assigned_account_id`. |
-| `startPolling()` | Clears any existing poll timer and starts a new `setInterval` for `pollForUpdates` every 60 seconds. |
+| `startPolling()` | Clears any existing poll timer, fires an immediate poll, and starts a new `setInterval` for `pollForUpdates` every 60 seconds. |
 | `stopPolling()` | Clears and nulls the poll timer. Called at the start of any scrape (manual or auto) to prevent overlapping requests. |
-| `pollForUpdates()` | Calls `GET /api/poll`. If `has_new` is true, triggers `runScrape(true)`. Silently swallows errors so poll failures are invisible to the user. |
-| `updateSyncLabel()` | Reads `lastScrapeTime`, formats as `SYNCED HH:MM:SS` (24h), writes it to `#last-sync`, and removes the `hidden` class. No-op if `lastScrapeTime` is null. |
-| `runScrape(auto?)` | Accepts optional `auto: boolean = false`. Both modes: call `stopPolling()` at start, `startPolling()` in `finally`. Manual mode: disables button, shows scrape log. Auto mode: shows "Auto-sync" info toast instead. Both modes on success: refresh campaigns + analytics, set `lastScrapeTime`, call `updateSyncLabel()`. |
+| `startPeriodicScrape()` | Clears any existing periodic scrape timer and starts a new `setInterval` that calls `runScrape(true)` every 15 minutes. Logs the scheduled time to the console. |
+| `stopPeriodicScrape()` | Clears and nulls the periodic scrape timer. |
+| `pollForUpdates()` | Skips if `isScraping` is true. Calls `GET /api/poll`. If `has_new` is true, triggers `runScrape(true)`. Silently swallows errors so poll failures are invisible to the user. |
+| `updateSyncLabel()` | Reads `lastScrapeTime`, formats as `SYNCED HH:MM:SS · NEXT HH:MM:SS` (24h, where NEXT = lastScrapeTime + 15min), writes it to `#last-sync`, and removes the `hidden` class. No-op if `lastScrapeTime` is null. |
+| `runScrape(auto?)` | Accepts optional `auto: boolean = false`. Returns early if `isScraping` is true (prevents concurrent scrapes). Both modes: call `stopPolling()` at start, `startPolling()` + `startPeriodicScrape()` in `finally` (resets the 15-min countdown after every scrape). Manual mode: disables button, shows scrape log, shows toasts on success/error. Auto mode: completely silent — no toasts, no UI changes. Both modes on success: refresh campaigns + analytics, set `lastScrapeTime`, call `updateSyncLabel()`. |
 | `flashRow(id)` | Applies green flash animation to a table row after successful update. |
 | `formatCurrency(n)` | Formats numbers: `≥1M → $X.XM`, `≥1K → $X.XK`, else `$X`. |
 | `escHtml(s)` | Escapes `&`, `<`, `>`, `"` for safe HTML insertion. |
@@ -548,8 +553,18 @@ colors: {
 ```javascript
 Promise.all([fetchAnalytics(), fetchAccounts(), fetchCampaigns()]);
 startPolling();
+startPeriodicScrape();
 ```
-All three data fetches run in parallel on page load, then the 60-second poll loop starts immediately.
+All three data fetches run in parallel on page load, then both the 60-second poll loop and the 15-minute periodic full scrape timer start immediately.
+
+**Timer Summary:**
+
+| Timer | Interval | Purpose | Resets after scrape? |
+|-------|----------|---------|---------------------|
+| `pollTimer` | 60s | Detect new campaigns (lightweight `GET /api/poll`) | Yes |
+| `scrapeTimer` | 15 min | Full data refresh — budgets, progress, etc. (`POST /api/scrape`) | Yes |
+
+Both timers reset after every scrape (manual, poll-triggered, or periodic) to prevent redundant requests shortly after a scrape completes.
 
 ### `frontend/styles.css`
 
@@ -744,7 +759,7 @@ The `tsconfig.json` is in the `frontend/` directory. TypeScript is a dev depende
 
 ## Current Limitations & Known Constraints
 
-1. **Poll-based auto-scrape (not push)** — The frontend polls `GET /api/poll` every 60 seconds from the browser tab. If the tab is closed, polling stops. There is no server-side scheduler, cron job, or webhook trigger.
+1. **Browser-based timers (not push)** — The frontend runs two timers: a 60-second poll (`GET /api/poll`) for new-campaign detection and a 15-minute periodic full scrape (`POST /api/scrape`) for data refresh. Both run in the browser tab — if the tab is closed, both stop. There is no server-side scheduler, cron job, or webhook trigger.
 
 2. **No authentication** — The dashboard and all API endpoints are unprotected. Anyone with network access to the server can read/modify data.
 
