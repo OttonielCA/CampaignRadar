@@ -5,6 +5,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import ManagementControls from "./ManagementControls";
 import SubmissionTracker from "./SubmissionTracker";
 import PayoutCalculator from "./PayoutCalculator";
+import AgentContextCard from "./AgentContextCard";
 
 const STATUS_STYLES: Record<string, string> = {
   new: "bg-terminal-muted/20 text-terminal-muted",
@@ -48,6 +49,9 @@ export default function CampaignDetail({
 
   return (
     <div className="flex-1 h-full overflow-y-auto p-6 space-y-6">
+      {/* 0. Strategy Advisor */}
+      <AgentContextCard campaignId={campaign.id} />
+
       {/* 1. Header */}
       <div className="flex items-start gap-4">
         {campaign.thumbnail_url ? (

@@ -2,13 +2,15 @@
 
 import { useState, useMemo } from "react";
 import { useAppContext } from "@/context/AppContext";
-import type { FilterState } from "@/lib/types";
+import type { Campaign, FilterState } from "@/lib/types";
 import Ticker from "@/components/ticker/Ticker";
 import MarketStats from "@/components/screener/MarketStats";
 import CategoryCards from "@/components/screener/CategoryCards";
+import MarketSignals from "@/components/screener/MarketSignals";
 import QuickFilters from "@/components/screener/QuickFilters";
 import FilterBar from "@/components/screener/FilterBar";
 import CampaignGrid from "@/components/screener/CampaignGrid";
+import TrendModal from "@/components/screener/TrendModal";
 import { CategoryCardsSkeleton, CampaignGridSkeleton } from "@/components/screener/Skeletons";
 
 const DEFAULT_FILTERS: FilterState = {
@@ -24,8 +26,10 @@ const DEFAULT_FILTERS: FilterState = {
 };
 
 export default function ScreenerPage() {
-  const { campaigns, analytics, accounts, isLoading } = useAppContext();
+  const { campaigns, analytics, accounts, signals, sparklineData, isLoading } = useAppContext();
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [signalFilter, setSignalFilter] = useState<string[] | null>(null);
+  const [trendCampaignId, setTrendCampaignId] = useState<string | null>(null);
 
   const filteredCampaigns = useMemo(() => {
     let result = [...campaigns];
@@ -89,8 +93,14 @@ export default function ScreenerPage() {
       return true;
     });
 
+    // Signal filter
+    if (signalFilter) {
+      const ids = new Set(signalFilter);
+      result = result.filter((c) => ids.has(c.id));
+    }
+
     return result;
-  }, [campaigns, filters]);
+  }, [campaigns, filters, signalFilter]);
 
   const handleQuickFilter = (quickFilter: string) => {
     setFilters((prev) => ({ ...prev, quickFilter }));
@@ -119,6 +129,7 @@ export default function ScreenerPage() {
       <div className="p-6 space-y-6 overflow-y-auto flex-1">
         <MarketStats campaigns={campaigns} />
         <CategoryCards items={analytics} />
+        <MarketSignals signals={signals} onSignalFilter={setSignalFilter} />
         <div className="flex items-center justify-between gap-4">
           <QuickFilters
             activeFilter={filters.quickFilter}
@@ -133,8 +144,16 @@ export default function ScreenerPage() {
           filters={filters}
           onChange={setFilters}
         />
-        <CampaignGrid campaigns={filteredCampaigns} accounts={accounts} />
+        <CampaignGrid campaigns={filteredCampaigns} accounts={accounts} sparklineData={sparklineData} onRowClick={setTrendCampaignId} />
       </div>
+      {trendCampaignId && (
+        <TrendModal
+          campaignId={trendCampaignId}
+          campaignTitle={campaigns.find((c) => c.id === trendCampaignId)?.title ?? undefined}
+          signals={signals}
+          onClose={() => setTrendCampaignId(null)}
+        />
+      )}
     </div>
   );
 }

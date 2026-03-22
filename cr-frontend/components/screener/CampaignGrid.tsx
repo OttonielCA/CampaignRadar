@@ -2,8 +2,9 @@
 
 import { useState, useMemo } from "react";
 import Link from "next/link";
-import type { Campaign, Account } from "@/lib/types";
+import type { Campaign, Account, BudgetSnapshot } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
+import SparklineChart from "./SparklineChart";
 
 type SortColumn = "price_per_1k_views" | "total_budget" | "progress_pct";
 type SortDir = "asc" | "desc";
@@ -23,11 +24,15 @@ const STATUS_STYLES: Record<string, string> = {
 interface CampaignGridProps {
   campaigns: Campaign[];
   accounts: Account[];
+  sparklineData: Record<string, BudgetSnapshot[]>;
+  onRowClick?: (campaignId: string) => void;
 }
 
 export default function CampaignGrid({
   campaigns,
   accounts,
+  sparklineData,
+  onRowClick,
 }: CampaignGridProps) {
   const [sort, setSort] = useState<SortState | null>(null);
 
@@ -82,6 +87,7 @@ export default function CampaignGrid({
             >
               Budget{sortArrow("total_budget")}
             </th>
+            <th className="px-3 py-2">Trend</th>
             <th className="px-3 py-2">Platforms</th>
             <th className="px-3 py-2">Resources</th>
             <th className="px-3 py-2">Status</th>
@@ -110,7 +116,11 @@ export default function CampaignGrid({
             return (
               <tr
                 key={c.id}
-                className="border-b border-terminal-border hover:bg-terminal-surface2/50 transition-colors"
+                className="border-b border-terminal-border hover:bg-terminal-surface2/50 transition-colors cursor-pointer"
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest("a, button")) return;
+                  onRowClick?.(c.id);
+                }}
               >
                 {/* Thumbnail */}
                 <td className="px-3 py-2 align-middle">
@@ -188,6 +198,11 @@ export default function CampaignGrid({
                       {formatCurrency(c.total_budget ?? 0)} ({pct}%)
                     </div>
                   </div>
+                </td>
+
+                {/* Trend */}
+                <td className="px-3 py-2 align-middle">
+                  <SparklineChart data={sparklineData[c.id] ?? []} />
                 </td>
 
                 {/* Platforms */}

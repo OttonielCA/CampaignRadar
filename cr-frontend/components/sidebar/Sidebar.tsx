@@ -3,12 +3,14 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutGrid, Briefcase, Pin, PinOff } from "lucide-react";
+import { LayoutGrid, Briefcase, Sparkles, Brain, Pin, PinOff } from "lucide-react";
 import { useAppContext } from "@/context/AppContext";
 
 const NAV_ITEMS = [
   { href: "/screener", label: "Screener", icon: LayoutGrid },
   { href: "/workspace", label: "Workspace", icon: Briefcase },
+  { href: "/optic", label: "Optic", icon: Sparkles },
+  { href: "/strategy", label: "Strategy", icon: Brain },
 ];
 
 export default function Sidebar() {

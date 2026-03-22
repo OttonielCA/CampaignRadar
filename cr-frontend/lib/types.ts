@@ -67,3 +67,149 @@ export interface Submission {
   submitted_at: string;
   updated_at: string;
 }
+
+// ── Optic Types ──────────────────────────────────────────────────
+
+export interface OpticConversation {
+  id: string;
+  clip_plan_id: string;
+  campaign_id: string;
+  status: "active" | "paused" | "completed";
+  current_segment_index: number | null;
+  agent_context: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OpticAttachment {
+  type: "image";
+  url: string;
+}
+
+export interface OpticToolCall {
+  id: string;
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface OpticMessage {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant" | "system" | "tool_result";
+  content: string;
+  tool_calls: OpticToolCall[] | null;
+  attachments: OpticAttachment[] | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface OpticSegment {
+  segment_id: number;
+  start_time?: number;
+  end_time?: number;
+  duration_seconds?: number;
+  text: string;
+  asset_type: "remotion" | "image";
+  status: "pending" | "rendered" | "approved" | "error";
+  preview_url?: string;
+  error?: string;
+  component?: string;
+  props?: Record<string, unknown>;
+  image_prompt?: string;
+}
+
+export interface OpticPlan {
+  segments: OpticSegment[];
+  total_duration: number;
+  segment_count: number;
+}
+
+export interface OpticToolResult {
+  tool: string;
+  args: Record<string, unknown>;
+  result: Record<string, unknown>;
+}
+
+export interface OpticChatResponse {
+  messages: OpticMessage[];
+  plan: OpticPlan | null;
+  conversation: OpticConversation;
+  tool_results: OpticToolResult[];
+}
+
+export interface OpticSessionResponse extends OpticChatResponse {
+  resumed: boolean;
+}
+
+export interface OpticUploadResult {
+  filename: string;
+  file_path: string;
+  static_path: string;
+  url: string;
+}
+
+// ── Strategy Agent Types ────────────────────────────────────────
+
+export interface AgentMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface StrategyConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StrategyMessage {
+  id: string;
+  conversation_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  created_at: string;
+}
+
+export interface UserProfile {
+  id?: string;
+  content_hours_per_week: number | null;
+  monthly_earnings_goal: number | null;
+  preferred_platforms: string[];
+  content_style: string | null;
+  notes: string | null;
+}
+
+// ── Budget Intelligence Types ──────────────────────────────────
+
+export interface BudgetSnapshot {
+  date: string;
+  total_budget: number | null;
+  budget_spent: number | null;
+  progress_pct: number | null;
+  price_per_1k_views: number | null;
+}
+
+export type SignalType = "refill" | "price_increase" | "exhaustion" | "consistent";
+
+export interface Signal {
+  campaign_id: string;
+  campaign_title: string | null;
+  thumbnail_url: string | null;
+  category: string | null;
+  snapshot_date: string;
+  type: SignalType;
+  // refill
+  refill_amount?: number;
+  previous_spent?: number;
+  current_spent?: number;
+  // price_increase
+  previous_price?: number;
+  current_price?: number;
+  pct_change?: number;
+  // exhaustion
+  progress_pct?: number;
+  // consistent
+  total_snapshots?: number;
+}

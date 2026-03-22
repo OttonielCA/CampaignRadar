@@ -9,22 +9,28 @@ import {
   useMemo,
   type ReactNode,
 } from "react";
-import type { Campaign, AnalyticsItem, Account } from "@/lib/types";
+import type { Campaign, AnalyticsItem, Account, Signal, BudgetSnapshot } from "@/lib/types";
 import {
   fetchCampaigns as apiFetchCampaigns,
   fetchAnalytics as apiFetchAnalytics,
   fetchAccounts as apiFetchAccounts,
+  fetchSignals as apiFetchSignals,
+  fetchAllSnapshots as apiFetchAllSnapshots,
 } from "@/lib/api";
 
 interface AppContextValue {
   campaigns: Campaign[];
   accounts: Account[];
   analytics: AnalyticsItem[];
+  signals: Signal[];
+  sparklineData: Record<string, BudgetSnapshot[]>;
   lastScrapeTime: Date | null;
   isLoading: boolean;
   refreshCampaigns: () => Promise<void>;
   refreshAnalytics: () => Promise<void>;
   refreshAccounts: () => Promise<void>;
+  refreshSignals: () => Promise<void>;
+  refreshSparklines: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -39,6 +45,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsItem[]>([]);
+  const [signals, setSignals] = useState<Signal[]>([]);
+  const [sparklineData, setSparklineData] = useState<Record<string, BudgetSnapshot[]>>({});
   const [isLoading, setIsLoading] = useState(true);
 
   const refreshCampaigns = useCallback(async () => {
@@ -56,6 +64,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAccounts(data);
   }, []);
 
+  const refreshSignals = useCallback(async () => {
+    const data = await apiFetchSignals();
+    setSignals(data);
+  }, []);
+
+  const refreshSparklines = useCallback(async () => {
+    const data = await apiFetchAllSnapshots(14);
+    setSparklineData(data);
+  }, []);
+
   const lastScrapeTime = useMemo(() => {
     if (campaigns.length === 0) return null;
     const latest = campaigns.reduce((max, c) =>
@@ -68,15 +86,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const id = setInterval(() => {
       refreshCampaigns();
       refreshAnalytics();
+      refreshSignals();
+      refreshSparklines();
     }, 60_000);
     return () => clearInterval(id);
-  }, [refreshCampaigns, refreshAnalytics]);
+  }, [refreshCampaigns, refreshAnalytics, refreshSignals, refreshSparklines]);
 
   useEffect(() => {
     setIsLoading(true);
-    Promise.all([refreshCampaigns(), refreshAnalytics(), refreshAccounts()])
+    Promise.all([refreshCampaigns(), refreshAnalytics(), refreshAccounts(), refreshSignals(), refreshSparklines()])
       .finally(() => setIsLoading(false));
-  }, [refreshCampaigns, refreshAnalytics, refreshAccounts]);
+  }, [refreshCampaigns, refreshAnalytics, refreshAccounts, refreshSignals, refreshSparklines]);
 
   return (
     <AppContext.Provider
@@ -84,11 +104,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         campaigns,
         accounts,
         analytics,
+        signals,
+        sparklineData,
         lastScrapeTime,
         isLoading,
         refreshCampaigns,
         refreshAnalytics,
         refreshAccounts,
+        refreshSignals,
+        refreshSparklines,
       }}
     >
       {children}
