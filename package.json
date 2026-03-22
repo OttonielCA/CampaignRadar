@@ -2,6 +2,7 @@
   "name": "cr-farm-project",
   "private": true,
   "workspaces": [
-    "cr-frontend"
+    "cr-frontend",
+    "remotion-components"
   ]
 }
