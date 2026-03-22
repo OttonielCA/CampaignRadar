@@ -1,0 +1,21 @@
+{
+  "name": "remotion-components",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts"
+  },
+  "dependencies": {
+    "remotion": "^4.0.436",
+    "@remotion/cli": "^4.0.436",
+    "@remotion/google-fonts": "^4.0.436",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "typescript": "^5",
+    "@types/react": "^19",
+    "@types/react-dom": "^19"
+  }
+}
