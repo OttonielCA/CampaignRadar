@@ -65,14 +65,31 @@ def fetch_raw_campaigns() -> tuple[list[dict], dict]:
     raw_json = decoded[brace_start : end + 1]
     data = json.loads(raw_json)
 
-    featured = data["featuredCampaigns"]
     mix = data.get("featuredMixCampaigns", [])
+    banners = data.get("bannerCampaigns", [])
+
+    # Build campaigns from mix + banners (always pure dicts).
+    # featuredCampaigns now contains RSC string references mixed with dicts,
+    # so we skip it and deduplicate from the two clean sources instead.
+    seen_ids = set()
+    all_campaigns = []
+    for c in mix + banners:
+        if isinstance(c, dict) and "id" in c and c["id"] not in seen_ids:
+            seen_ids.add(c["id"])
+            all_campaigns.append(c)
+
+    # Also grab any inline dicts from featuredCampaigns that aren't in mix/banners
+    for c in data.get("featuredCampaigns", []):
+        if isinstance(c, dict) and "id" in c and c["id"] not in seen_ids:
+            seen_ids.add(c["id"])
+            all_campaigns.append(c)
+
     mix_lookup = {
         c["id"]: c.get("socialPlatforms", [])
         for c in mix
         if isinstance(c, dict) and "id" in c
     }
-    return featured, mix_lookup
+    return all_campaigns, mix_lookup
 
 
 def _parse_money(value) -> float:

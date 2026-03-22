@@ -179,3 +179,74 @@ def update_submission(client, submission_id: str, fields: dict) -> dict:
 
 def delete_submission(client, submission_id: str) -> None:
     client.table("submissions").delete().eq("id", submission_id).execute()
+
+
+# ── Clip Plan CRUD ──────────────────────────────────────────────
+
+def create_clip_plan(client, data: dict) -> dict:
+    result = client.table("clip_plans").insert(data).execute()
+    return result.data[0]
+
+
+def get_clip_plans_for_campaign(client, campaign_id: str) -> list[dict]:
+    result = (
+        client.table("clip_plans")
+        .select("*")
+        .eq("campaign_id", campaign_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return result.data
+
+
+def get_clip_plan(client, plan_id: str) -> dict:
+    result = (
+        client.table("clip_plans")
+        .select("*")
+        .eq("id", plan_id)
+        .execute()
+    )
+    if not result.data:
+        raise ValueError(f"No clip plan found with id {plan_id}")
+    return result.data[0]
+
+
+def update_clip_plan(client, plan_id: str, fields: dict) -> dict:
+    fields["updated_at"] = datetime.now(timezone.utc).isoformat()
+    result = (
+        client.table("clip_plans")
+        .update(fields)
+        .eq("id", plan_id)
+        .execute()
+    )
+    if not result.data:
+        raise ValueError(f"No clip plan found with id {plan_id}")
+    return result.data[0]
+
+
+def create_clip_plan_asset(client, data: dict) -> dict:
+    result = client.table("clip_plan_assets").insert(data).execute()
+    return result.data[0]
+
+
+def update_clip_plan_asset(client, asset_id: str, fields: dict) -> dict:
+    result = (
+        client.table("clip_plan_assets")
+        .update(fields)
+        .eq("id", asset_id)
+        .execute()
+    )
+    if not result.data:
+        raise ValueError(f"No clip plan asset found with id {asset_id}")
+    return result.data[0]
+
+
+def get_assets_for_clip_plan(client, clip_plan_id: str) -> list[dict]:
+    result = (
+        client.table("clip_plan_assets")
+        .select("*")
+        .eq("clip_plan_id", clip_plan_id)
+        .order("segment_id")
+        .execute()
+    )
+    return result.data

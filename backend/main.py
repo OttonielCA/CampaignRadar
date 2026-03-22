@@ -2,10 +2,11 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
-from typing import Literal
+from typing import Literal, Optional
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
@@ -16,6 +17,12 @@ from backend.router.tagger import tag_sub_niche
 from backend.database import get_client
 from backend.database import crud
 from backend.database.crud import get_existing_ids, get_existing_sub_niches, get_existing_user_fields, upsert_new_campaigns, upsert_existing_campaigns, archive_removed_campaigns
+from backend.services.optic import analyze_captions, parse_captions, STYLE_PRESETS, build_image_prompt
+from backend.services.image_gen import generate_image, MODEL_TIERS
+from backend.database import crud_optic
+from backend.services import optic_agent, remotion_render, agent
+from backend.services.budget_intelligence import take_daily_snapshot, get_campaign_trend, get_all_sparklines, detect_signals
+from backend.database import crud_strategy
 
 
 class CampaignUpdate(BaseModel):
@@ -243,6 +250,10 @@ def run_scrape_pipeline() -> dict:
     if archived_count > 0:
         log.info(f"Archived {archived_count} campaigns that are no longer live")
 
+    # Take daily budget snapshot
+    snapshot_count = take_daily_snapshot(db)
+    log.info(f"Budget snapshots: {snapshot_count} campaigns recorded")
+
     new_count = len(new_campaigns)
     updated_count = len(existing_campaigns)
 
@@ -251,6 +262,7 @@ def run_scrape_pipeline() -> dict:
         "new": new_count,
         "updated": updated_count,
         "archived": archived_count,
+        "snapshots": snapshot_count,
     }
 
 
@@ -259,6 +271,36 @@ def scrape():
     """Full pipeline: scrape → filter → tag (new only) → upsert → summary."""
     try:
         return run_scrape_pipeline()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/signals")
+def get_signals():
+    """Detect market signals by comparing the two most recent snapshot dates."""
+    try:
+        db = get_client()
+        return detect_signals(db)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/snapshots")
+def get_all_snapshots(days: int = 14):
+    """Return sparkline data for all campaigns (batch)."""
+    try:
+        db = get_client()
+        return get_all_sparklines(db, days)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/snapshots/{campaign_id}")
+def get_snapshots(campaign_id: str, days: int = 30):
+    """Return budget trend data for a campaign."""
+    try:
+        db = get_client()
+        return get_campaign_trend(db, campaign_id, days)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -400,3 +442,446 @@ def delete_submission(submission_id: str):
     return {"ok": True}
 
 
+# ── Strategy Agent ─────────────────────────────────────────────────────────
+
+
+class StrategyChatRequest(BaseModel):
+    conversation_id: str
+    message: str
+
+
+class StrategyConversationCreate(BaseModel):
+    title: str = "New chat"
+
+
+class UserProfileUpdate(BaseModel):
+    content_hours_per_week: Optional[int] = None
+    monthly_earnings_goal: Optional[float] = None
+    preferred_platforms: Optional[list[str]] = None
+    content_style: Optional[str] = None
+    notes: Optional[str] = None
+
+
+@app.get("/api/agent/conversations")
+def list_strategy_conversations():
+    """List all strategy conversations, most recent first."""
+    db = get_client()
+    return crud_strategy.list_conversations(db)
+
+
+@app.post("/api/agent/conversations")
+def create_strategy_conversation(body: StrategyConversationCreate):
+    """Create a new strategy conversation."""
+    db = get_client()
+    return crud_strategy.create_conversation(db, title=body.title)
+
+
+@app.get("/api/agent/conversations/{conversation_id}")
+def get_strategy_conversation(conversation_id: str):
+    """Get a conversation and its messages."""
+    db = get_client()
+    try:
+        conv = crud_strategy.get_conversation(db, conversation_id)
+        messages = crud_strategy.get_messages(db, conversation_id)
+        return {"conversation": conv, "messages": messages}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/agent/conversations/{conversation_id}")
+def delete_strategy_conversation(conversation_id: str):
+    """Delete a conversation and its messages."""
+    db = get_client()
+    crud_strategy.delete_conversation(db, conversation_id)
+    return {"ok": True}
+
+
+@app.post("/api/agent/chat")
+def agent_chat(body: StrategyChatRequest):
+    """Send a message in a strategy conversation and get a response."""
+    try:
+        db = get_client()
+
+        # Save user message
+        crud_strategy.create_message(db, body.conversation_id, "user", body.message)
+
+        # Load full conversation history
+        db_messages = crud_strategy.get_messages(db, body.conversation_id)
+        messages = [{"role": m["role"], "content": m["content"]} for m in db_messages]
+
+        # Auto-title on first user message
+        user_msgs = [m for m in db_messages if m["role"] == "user"]
+        if len(user_msgs) == 1:
+            title = body.message[:80].strip()
+            crud_strategy.update_conversation(db, body.conversation_id, {"title": title})
+
+        # Run agent
+        result = agent.run_agent(messages, db)
+
+        # Save assistant response
+        crud_strategy.create_message(db, body.conversation_id, "assistant", result["response"])
+
+        return {**result, "conversation_id": body.conversation_id}
+    except Exception as exc:
+        log.error(f"[StrategyAgent] Chat failed: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/profile")
+def get_profile():
+    """Return the single user profile row or empty dict."""
+    db = get_client()
+    result = db.table("user_profile").select("*").limit(1).execute()
+    return result.data[0] if result.data else {}
+
+
+@app.put("/api/profile")
+def update_profile(body: UserProfileUpdate):
+    """Upsert the single user profile row."""
+    db = get_client()
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        return {"ok": True}
+
+    # Check if profile exists
+    existing = db.table("user_profile").select("id").limit(1).execute()
+    if existing.data:
+        db.table("user_profile").update(fields).eq("id", existing.data[0]["id"]).execute()
+    else:
+        db.table("user_profile").insert(fields).execute()
+
+    return {"ok": True}
+
+
+# ── Optic B-Roll Engine ───────────────────────────────────────────────────
+
+
+class ClipPlanCreate(BaseModel):
+    campaign_id: str
+    caption_text: str
+    niche_style: str = "business_clean"
+    style_prompt: str | None = None
+    image_model: str = "standard"
+    optic_plan_json: dict | None = None
+
+
+class ClipPlanUpdate(BaseModel):
+    status: Literal["draft", "analyzing", "reviewed", "generating", "complete", "error"] | None = None
+    optic_plan_json: dict | None = None
+    generated_assets_json: dict | None = None
+    production_plan_json: dict | None = None
+
+
+class AnalyzeRequest(BaseModel):
+    caption_text: str
+    niche_style: str = "business_clean"
+    custom_style_prompt: str | None = None
+
+    @field_validator("caption_text")
+    @classmethod
+    def validate_caption_text(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Caption text cannot be empty")
+        if len(v) > 50000:
+            raise ValueError("Caption text must be 50,000 characters or less")
+        return v
+
+    @field_validator("niche_style")
+    @classmethod
+    def validate_niche_style(cls, v: str) -> str:
+        if v not in STYLE_PRESETS:
+            raise ValueError(f"Invalid niche_style. Must be one of: {list(STYLE_PRESETS.keys())}")
+        return v
+
+
+@app.post("/api/generate/analyze")
+def generate_analyze(body: AnalyzeRequest):
+    """Analyze captions and produce a b-roll generation plan."""
+    try:
+        result = analyze_captions(
+            caption_text=body.caption_text,
+            niche_style=body.niche_style,
+            custom_style_prompt=body.custom_style_prompt,
+        )
+        if "error" in result:
+            raise HTTPException(status_code=502, detail=result["error"])
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/generate/styles")
+def get_style_presets():
+    """Return all available niche style presets."""
+    return STYLE_PRESETS
+
+
+# ── Clip Plans ─────────────────────────────────────────────────────────────
+
+
+@app.post("/api/clip-plans")
+def create_clip_plan(body: ClipPlanCreate):
+    db = get_client()
+    data = body.model_dump(exclude_unset=True)
+    return crud.create_clip_plan(db, data)
+
+
+@app.get("/api/clip-plans/{campaign_id}")
+def get_clip_plans(campaign_id: str):
+    db = get_client()
+    return crud.get_clip_plans_for_campaign(db, campaign_id)
+
+
+@app.patch("/api/clip-plans/{plan_id}")
+def update_clip_plan(plan_id: str, body: ClipPlanUpdate):
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        return {"ok": True}
+    db = get_client()
+    try:
+        return crud.update_clip_plan(db, plan_id, fields)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+# ── Image Generation ───────────────────────────────────────────────────────
+
+
+class ImageGenRequest(BaseModel):
+    prompt: str
+    tier: Literal["quick", "standard", "max"] = "standard"
+    clip_plan_asset_id: str | None = None
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Prompt cannot be empty")
+        if len(v) > 10000:
+            raise ValueError("Prompt must be 10,000 characters or less")
+        return v
+
+
+@app.post("/api/generate/image")
+def generate_image_route(body: ImageGenRequest):
+    """Generate a b-roll image via Wavespeed API."""
+    result = generate_image(body.prompt, body.tier)
+    if "error" in result:
+        raise HTTPException(status_code=502, detail=result["error"])
+    # If asset_id provided, update the clip_plan_assets row
+    if body.clip_plan_asset_id:
+        db = get_client()
+        try:
+            crud.update_clip_plan_asset(db, body.clip_plan_asset_id, {
+                "download_url": result["image_url"],
+                "generation_status": "complete",
+            })
+        except ValueError:
+            log.warning(f"Asset {body.clip_plan_asset_id} not found for update")
+    return result
+
+
+@app.get("/api/generate/image/tiers")
+def get_image_tiers():
+    """Return available image generation tiers."""
+    return {
+        tier: {"label": config["label"], "timeout": config["timeout"]}
+        for tier, config in MODEL_TIERS.items()
+    }
+
+
+# ── Static file mounts for renders and uploads ────────────────────────────
+
+app.mount("/api/renders", StaticFiles(directory=str(remotion_render.RENDERS_DIR)), name="renders")
+app.mount("/api/uploads", StaticFiles(directory=str(remotion_render.UPLOADS_DIR)), name="uploads")
+
+
+# ── Optic Agent Routes ────────────────────────────────────────────────────
+
+
+class OpticStartRequest(BaseModel):
+    campaign_id: str
+    caption_text: str
+    niche_style: str = "business_clean"
+    custom_style_prompt: str | None = None
+
+    @field_validator("caption_text")
+    @classmethod
+    def validate_caption_text(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Caption text cannot be empty")
+        return v
+
+
+class OpticChatRequest(BaseModel):
+    conversation_id: str
+    message: str
+    image_urls: list[str] | None = None
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Message cannot be empty")
+        return v
+
+
+@app.post("/api/optic/start")
+def optic_start(body: OpticStartRequest):
+    """Create a clip plan + conversation, run initial analysis, and return the session."""
+    db = get_client()
+    try:
+        # Analyze captions first
+        analysis = analyze_captions(
+            caption_text=body.caption_text,
+            niche_style=body.niche_style,
+            custom_style_prompt=body.custom_style_prompt,
+        )
+        if "error" in analysis:
+            raise HTTPException(status_code=502, detail=analysis["error"])
+
+        # Create clip plan
+        plan = crud.create_clip_plan(db, {
+            "campaign_id": body.campaign_id,
+            "caption_text": body.caption_text,
+            "niche_style": body.niche_style,
+            "style_prompt": body.custom_style_prompt,
+            "optic_plan_json": analysis.get("optic_plan"),
+            "status": "reviewed",
+        })
+
+        # Start agent session
+        result = optic_agent.start_session(
+            clip_plan_id=plan["id"],
+            campaign_id=body.campaign_id,
+            db_client=db,
+        )
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.error(f"[Optic] Start failed: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/optic/chat")
+def optic_chat(body: OpticChatRequest):
+    """Send a user message to the Optic agent and get a response."""
+    db = get_client()
+    try:
+        result = optic_agent.process_chat(
+            conversation_id=body.conversation_id,
+            user_message=body.message,
+            image_urls=body.image_urls,
+            db_client=db,
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        log.error(f"[Optic] Chat failed: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/optic/conversations/{campaign_id}")
+def optic_conversations(campaign_id: str):
+    """List all Optic conversations for a campaign."""
+    db = get_client()
+    return crud_optic.get_conversations_for_campaign(db, campaign_id)
+
+
+@app.get("/api/optic/conversation/{conversation_id}")
+def optic_conversation(conversation_id: str):
+    """Load full conversation state + messages for session resumption."""
+    db = get_client()
+    try:
+        conv = crud_optic.get_conversation(db, conversation_id)
+        messages = crud_optic.get_messages(db, conversation_id, limit=50)
+        plan = crud.get_clip_plan(db, conv["clip_plan_id"])
+        return {
+            "conversation": conv,
+            "messages": messages,
+            "plan": plan.get("optic_plan_json"),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/optic/render-status/{asset_id}")
+def optic_render_status(asset_id: str):
+    """Poll render/generation status for a specific asset."""
+    db = get_client()
+    try:
+        assets = db.table("clip_plan_assets").select("*").eq("id", asset_id).execute()
+        if not assets.data:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return assets.data[0]
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/optic/export/{clip_plan_id}")
+def optic_export(clip_plan_id: str):
+    """Re-render all approved segments at full quality."""
+    db = get_client()
+    try:
+        plan = crud.get_clip_plan(db, clip_plan_id)
+        assets = crud.get_assets_for_clip_plan(db, clip_plan_id)
+
+        segments = (plan.get("optic_plan_json") or {}).get("segments", [])
+        approved = [s for s in segments if s.get("status") == "approved"]
+
+        if not approved:
+            raise HTTPException(status_code=400, detail="No approved segments to export")
+
+        results = []
+        for seg in approved:
+            sid = seg["segment_id"]
+            asset = next((a for a in assets if a.get("segment_id") == sid), None)
+            if not asset:
+                results.append({"segment_id": sid, "error": "No asset found"})
+                continue
+
+            if asset.get("asset_type") == "remotion" and asset.get("component_code"):
+                render_result = remotion_render.render_custom_code(
+                    code=asset["component_code"],
+                    output_filename=f"export_{clip_plan_id[:8]}_{sid}.webm",
+                )
+                results.append({"segment_id": sid, **render_result})
+            elif asset.get("download_url"):
+                results.append({
+                    "segment_id": sid,
+                    "download_url": asset["download_url"],
+                    "type": "image",
+                })
+            else:
+                results.append({"segment_id": sid, "error": "No renderable content"})
+
+        return {"exports": results, "count": len(results)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.error(f"[Optic] Export failed: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/optic/upload")
+async def optic_upload(file: UploadFile = File(...)):
+    """Upload an image asset for use in Optic compositions."""
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Only image files are allowed")
+
+    contents = await file.read()
+    if len(contents) > 10 * 1024 * 1024:  # 10MB limit
+        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
+
+    result = remotion_render.save_upload(contents, file.filename or "upload.png")
+    return result
