@@ -166,6 +166,13 @@ export const updateUserProfile = (profile: Partial<UserProfile>) =>
     body: JSON.stringify(profile),
   });
 
+export const completeOnboarding = (answers: Record<string, string>) =>
+  apiFetch<{ plan: string; profile: Record<string, unknown> }>("/api/agent/onboarding-complete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ answers }),
+  });
+
 export async function uploadOpticImage(file: File): Promise<OpticUploadResult> {
   const formData = new FormData();
   formData.append("file", file);

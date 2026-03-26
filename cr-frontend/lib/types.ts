@@ -15,6 +15,7 @@ export interface Campaign {
   internal_status: string;
   assigned_account_id: string | null;
   scraped_at: string;
+  first_scraped_at: string;
 }
 
 export interface AnalyticsItem {
@@ -179,6 +180,15 @@ export interface UserProfile {
   preferred_platforms: string[];
   content_style: string | null;
   notes: string | null;
+  display_name: string | null;
+  experience_level: string | null;
+  has_existing_accounts: boolean;
+  existing_account_details: string | null;
+  editing_tools: string[] | null;
+  content_goal: string | null;
+  content_interests: string[] | null;
+  onboarding_complete: boolean;
+  onboarding_answers_json: Record<string, string> | null;
 }
 
 // ── Budget Intelligence Types ──────────────────────────────────

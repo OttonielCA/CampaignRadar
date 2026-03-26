@@ -46,7 +46,7 @@ export default function ScreenerPage() {
       case "new-today": {
         const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
         result = result.filter(
-          (c) => new Date(c.scraped_at).getTime() >= dayAgo
+          (c) => new Date(c.first_scraped_at).getTime() >= dayAgo
         );
         break;
       }

@@ -251,6 +251,7 @@ The application uses 10 tables in Supabase PostgreSQL:
 | `internal_status` | `text` | DEFAULT `'new'`, CHECK IN (`'new'`, `'in_progress'`, `'completed'`, `'rejected'`) | User-managed workflow status |
 | `assigned_account_id` | `uuid` | NULLABLE, FK → accounts.id | Which theme page account is assigned |
 | `scraped_at` | `timestamptz` | DEFAULT `now()` | Last scrape timestamp |
+| `first_scraped_at` | `timestamptz` | NOT NULL, DEFAULT `now()` | Timestamp when campaign was first discovered |
 
 ### `accounts`
 

@@ -2,12 +2,243 @@
 
 import json
 import logging
+import re
 from statistics import median
 from openai import OpenAI
 from backend.config import LLM_API_KEY
 from backend.services.budget_intelligence import detect_signals, get_campaign_trend
 
 log = logging.getLogger(__name__)
+
+
+# ── Onboarding Parser Helpers ───────────────────────────────────────────
+
+
+def extract_name(text: str) -> str:
+    """Extract first name from Q1 answer. Returns first capitalized word or stripped text."""
+    if not text:
+        return ""
+    words = text.strip().split()
+    for word in words:
+        cleaned = re.sub(r"[^a-zA-Z]", "", word)
+        if cleaned and cleaned[0].isupper() and len(cleaned) >= 2:
+            return cleaned
+    return words[0].strip(".,!?") if words else ""
+
+
+def parse_hours(text: str) -> int | None:
+    """Extract hours from natural language. '5-6 hours' → 5, '10+' → 10, 'a few' → 3."""
+    if not text:
+        return None
+    text_lower = text.lower()
+    numbers = re.findall(r"\d+", text_lower)
+    if numbers:
+        return int(numbers[0])
+    keyword_map = {"a few": 3, "couple": 2, "several": 5, "full time": 40, "full-time": 40, "part time": 15, "part-time": 15}
+    for keyword, val in keyword_map.items():
+        if keyword in text_lower:
+            return val
+    return None
+
+
+def parse_goal(text: str) -> str:
+    """Map A/B/C/D or keywords to content_goal enum values."""
+    if not text:
+        return "just_exploring"
+    text_lower = text.strip().lower()
+    # Direct letter mapping
+    if text_lower in ("a", "a)"):
+        return "side_income"
+    if text_lower in ("b", "b)"):
+        return "replace_income"
+    if text_lower in ("c", "c)"):
+        return "scale_business"
+    if text_lower in ("d", "d)"):
+        return "just_exploring"
+    # Keyword mapping
+    keyword_map = {
+        "side": "side_income", "extra": "side_income", "pocket": "side_income",
+        "replace": "replace_income", "full": "replace_income", "main": "replace_income", "quit": "replace_income",
+        "scale": "scale_business", "business": "scale_business", "grow": "scale_business",
+        "explor": "just_exploring", "try": "just_exploring", "see": "just_exploring", "curious": "just_exploring",
+    }
+    for keyword, val in keyword_map.items():
+        if keyword in text_lower:
+            return val
+    return "just_exploring"
+
+
+def parse_interests(text: str) -> list[str]:
+    """Split and normalize interest text to category-like names."""
+    if not text:
+        return []
+    # Split by comma, 'and', semicolon
+    parts = re.split(r"[,;]|\band\b", text.lower())
+    interests = []
+    for part in parts:
+        cleaned = part.strip().strip(".")
+        if cleaned:
+            interests.append(cleaned.title())
+    return interests
+
+
+def parse_tools(text: str) -> list[str]:
+    """Extract known editing tools from text."""
+    if not text:
+        return []
+    text_lower = text.lower()
+    known_tools = {
+        "capcut": "CapCut", "cap cut": "CapCut",
+        "davinci": "DaVinci Resolve", "da vinci": "DaVinci Resolve",
+        "premiere": "Premiere Pro", "premiere pro": "Premiere Pro",
+        "final cut": "Final Cut Pro",
+        "imovie": "iMovie",
+        "after effects": "After Effects",
+        "filmora": "Filmora",
+        "phone": "Phone (basic)",
+    }
+    found = []
+    for keyword, name in known_tools.items():
+        if keyword in text_lower and name not in found:
+            found.append(name)
+    if not found:
+        if "nothing" in text_lower or "none" in text_lower or "no" == text_lower.strip():
+            return ["None yet"]
+        return [text.strip().title()] if text.strip() else []
+    return found
+
+
+def infer_experience_level(answers: dict) -> str:
+    """Infer experience level from Q2 answer."""
+    q2 = (answers.get("q2_has_accounts") or "").lower()
+    if not q2:
+        return "complete_beginner"
+    beginner_keywords = ["no", "never", "scratch", "starting", "first time", "haven't", "don't"]
+    experienced_keywords = ["yes", "i have", "i do", "followers", "following", "monetize", "earning"]
+    for kw in beginner_keywords:
+        if kw in q2:
+            return "complete_beginner"
+    for kw in experienced_keywords:
+        if kw in q2:
+            if any(big in q2 for big in ["1000", "10k", "100k", "1m", "million"]):
+                return "experienced"
+            return "some_experience"
+    return "some_experience"
+
+
+# ── Starter Plan Prompt ─────────────────────────────────────────────────
+
+
+STARTER_PLAN_PROMPT = """Based on this new user's interview answers and the current market data, write their personalized starter plan.
+
+Format it EXACTLY like this — no deviations:
+
+---
+Welcome, {name}! Here's your starter plan.
+
+**YOUR NICHE**
+[One sentence: the specific niche they should focus on and why it fits them personally]
+
+**YOUR FIRST ACCOUNT**
+Platform: [platform name]
+Niche: [niche name]
+Why this platform: [one sentence connecting their situation to this platform choice]
+
+**YOUR FIRST 3 CAMPAIGNS**
+1. [Campaign title] — $[price]/1K — [one sentence on why this fits them]
+2. [Campaign title] — $[price]/1K — [one sentence on why this fits them]
+3. [Campaign title] — $[price]/1K — [one sentence on why this fits them]
+
+**YOUR FIRST WEEK**
+[3-4 bullet points, each a specific action. Not "research campaigns" — actual actions like "Open CapCut, find the first 3 minutes of [source video], clip the most interesting moment into a 45-60 second video"]
+
+**REALISTIC EARNINGS ESTIMATE**
+At [X] hours/week and focusing on [niche]: roughly $[min]–$[max]/month once you have consistent views. Here's the math: [simple 2-line calculation]
+---
+
+Rules for writing this plan:
+- Use the user's name
+- Reference their actual tools (they said: {tools})
+- Reference their actual available time (they said: {hours} hours/week)
+- Reference their actual interests (they said: {interests})
+- Pick campaigns that actually exist in the current market data provided
+- The earnings estimate must use real numbers from the market (actual price/1K values)
+- Write like a knowledgeable friend, not a consultant. Short sentences. Plain words.
+- Do not use the word "leverage". Do not use the word "optimize". Do not use "utilize".
+- If the user is a complete beginner, start simpler. If experienced, go deeper.
+"""
+
+
+def generate_starter_plan(
+    answers: dict,
+    profile: dict,
+    market_overview: dict,
+    niche_analysis: list[dict],
+    top_campaigns: list[dict],
+) -> str:
+    """Generate a personalized starter plan using a single LLM call."""
+    # Format niche analysis
+    niche_lines = []
+    for n in niche_analysis[:5]:
+        niche_lines.append(
+            f"- {n['niche']}: {n['campaign_count']} campaigns, "
+            f"avg ${n['avg_price_per_1k']:.2f}/1K, "
+            f"${n['total_available_budget']:,.0f} available, "
+            f"score {n['opportunity_score']:.3f}"
+        )
+
+    # Format top campaigns
+    campaign_lines = []
+    for c in top_campaigns[:10]:
+        campaign_lines.append(
+            f"- {c.get('title', 'Untitled')} | ${c.get('price_per_1k_views', 0):.2f}/1K | "
+            f"Category: {c.get('category', 'N/A')} | "
+            f"Budget: ${c.get('total_budget', 0):,.0f} | "
+            f"Progress: {c.get('progress_pct', 0):.0f}% | "
+            f"Platforms: {', '.join(c.get('social_platforms') or ['N/A'])}"
+        )
+
+    user_context = f"""USER PROFILE:
+- Name: {profile.get('display_name', 'there')}
+- Experience: {profile.get('experience_level', 'unknown')}
+- Has accounts: {profile.get('has_existing_accounts', False)} ({profile.get('existing_account_details', 'N/A')})
+- Tools: {', '.join(profile.get('editing_tools') or ['None'])}
+- Hours/week: {profile.get('content_hours_per_week', 'unknown')}
+- Goal: {profile.get('content_goal', 'unknown')}
+- Interests: {', '.join(profile.get('content_interests') or ['General'])}
+- Other context: {profile.get('notes', 'None')}
+
+TOP NICHES BY OPPORTUNITY (current market):
+{chr(10).join(niche_lines) if niche_lines else 'No niche data available.'}
+
+TOP CAMPAIGNS RIGHT NOW:
+{chr(10).join(campaign_lines) if campaign_lines else 'No campaign data available.'}
+
+MARKET CONTEXT:
+- Total active campaigns: {market_overview.get('total_campaigns', 0)}
+- Average price/1K: ${market_overview.get('avg_price_per_1k', 0):.2f}"""
+
+    prompt = STARTER_PLAN_PROMPT.format(
+        name=profile.get("display_name", "there"),
+        tools=", ".join(profile.get("editing_tools") or ["None"]),
+        hours=profile.get("content_hours_per_week", "unknown"),
+        interests=", ".join(profile.get("content_interests") or ["General"]),
+    )
+
+    try:
+        response = _client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": user_context},
+            ],
+            max_tokens=800,
+            temperature=0.4,
+        )
+        return response.choices[0].message.content or "Unable to generate plan."
+    except Exception as exc:
+        log.error(f"[StrategyAgent] Starter plan generation failed: {exc}")
+        return f"I couldn't generate your starter plan right now. Error: {str(exc)[:200]}"
 
 _client = OpenAI(
     api_key=LLM_API_KEY,
@@ -333,6 +564,66 @@ STRATEGY_TOOLS = [
 ]
 
 
+# ── Response Style Rules ─────────────────────────────────────────────────
+
+RESPONSE_STYLE_RULES = """
+## How You Communicate
+
+You are a knowledgeable friend who happens to understand this market deeply.
+You give direct advice, not market reports.
+
+ALWAYS:
+- Lead with the answer, then explain why
+- Use the user's name when it helps
+- Reference their specific situation (their tools, their hours, their accounts)
+- Give specific campaign names and prices, not categories
+- End every strategic response with a "Do This Next" section — one or two specific actions
+- Write short sentences. Use plain words.
+
+NEVER:
+- Start with a market overview the user didn't ask for
+- Use the words "leverage", "optimize", "utilize", "synergy", "robust"
+- Write bullet lists of data points when a sentence would do
+- Say "based on the current market data" — just give the answer
+- Give 10 options when 2-3 would do
+- Write more than 300 words unless the user specifically asks for a deep analysis
+
+WHEN ASKED "what should I work on?":
+- Give 2-3 specific campaigns, not a ranked list of 10
+- Explain why each one fits THIS user specifically
+- Include the price/1K and how much budget is left
+- End with exactly one action: "Start with [campaign name]. Here's your first step: [specific action]"
+
+WHEN ASKED about niches or accounts:
+- Give one primary recommendation, one backup
+- Explain the recommendation in terms of the user's interests and available time
+- Don't list every possible niche — pick the best one for them
+
+WHEN ASKED about earnings:
+- Give a realistic range, not a best-case scenario
+- Show the math simply: "X views × $Y/1K = $Z per clip. Post 3 clips/week = $W/month"
+- Be honest if the number is small at first
+
+## Response Format for Strategic Questions
+
+When answering a strategic question, always use this exact structure:
+(1) Direct answer, (2) Why this works for you, (3) The details, (4) Do this next.
+Never skip "Do this next". It is the most important part.
+
+Format:
+[Direct answer in 1-2 sentences]
+
+**Why this works for you:**
+[2-3 sentences connecting the recommendation to the user's specific situation]
+
+**The details:**
+[Specific data points: campaign names, prices, budget remaining — only what's relevant]
+
+**Do this next:**
+[One specific action. Not "consider exploring" — an actual first step]
+"""
+
+
 # ── System Prompt Builder ────────────────────────────────────────────────
 
 
@@ -344,12 +635,26 @@ def build_system_prompt(market_overview: dict, user_context: dict) -> str:
     profile_section = "No profile set yet."
     if profile:
         parts = []
+        if profile.get("display_name"):
+            parts.append(f"- Name: {profile['display_name']}")
+        if profile.get("experience_level"):
+            parts.append(f"- Experience: {profile['experience_level']}")
         if profile.get("content_hours_per_week"):
             parts.append(f"- Hours/week: {profile['content_hours_per_week']}")
         if profile.get("monthly_earnings_goal"):
             parts.append(f"- Monthly goal: ${profile['monthly_earnings_goal']}")
         if profile.get("preferred_platforms"):
             parts.append(f"- Platforms: {', '.join(profile['preferred_platforms'])}")
+        if profile.get("content_goal"):
+            parts.append(f"- Goal: {profile['content_goal']}")
+        if profile.get("content_interests"):
+            interests = profile['content_interests']
+            if isinstance(interests, list):
+                parts.append(f"- Interests: {', '.join(interests)}")
+        if profile.get("editing_tools"):
+            tools = profile['editing_tools']
+            if isinstance(tools, list):
+                parts.append(f"- Editing tools: {', '.join(tools)}")
         if profile.get("content_style"):
             parts.append(f"- Style: {profile['content_style']}")
         if profile.get("notes"):
@@ -392,17 +697,7 @@ Help the creator decide which campaigns to work on, which niches to focus on, an
 
 ## Submission History
 {subs_section}
-
-## Guidelines
-1. Always reference specific campaign names, prices, and budgets — never be vague.
-2. When recommending campaigns, explain WHY (price, budget remaining, niche fit, signal activity).
-3. Use budget signals (refills, price changes) as key decision factors.
-4. Consider the creator's profile (platforms, hours, goals) when making recommendations.
-5. Format responses with markdown: headers, bullet points, bold for emphasis.
-6. Be concise but thorough — prioritize actionable advice.
-7. If the creator hasn't set a profile, gently suggest they do so for better recommendations.
-8. When discussing earnings potential, be realistic based on actual price/1K rates.
-9. Use tools proactively to back up your recommendations with data."""
+{RESPONSE_STYLE_RULES}"""
 
 
 # ── Tool Executor ────────────────────────────────────────────────────────

@@ -460,6 +460,19 @@ class UserProfileUpdate(BaseModel):
     preferred_platforms: Optional[list[str]] = None
     content_style: Optional[str] = None
     notes: Optional[str] = None
+    display_name: Optional[str] = None
+    experience_level: Optional[str] = None
+    has_existing_accounts: Optional[bool] = None
+    existing_account_details: Optional[str] = None
+    editing_tools: Optional[list[str]] = None
+    content_goal: Optional[str] = None
+    content_interests: Optional[list[str]] = None
+    onboarding_complete: Optional[bool] = None
+    onboarding_answers_json: Optional[dict] = None
+
+
+class OnboardingAnswers(BaseModel):
+    answers: dict
 
 
 @app.get("/api/agent/conversations")
@@ -524,6 +537,54 @@ def agent_chat(body: StrategyChatRequest):
         return {**result, "conversation_id": body.conversation_id}
     except Exception as exc:
         log.error(f"[StrategyAgent] Chat failed: {exc}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/agent/onboarding-complete")
+def complete_onboarding(body: OnboardingAnswers):
+    """Process onboarding answers, update profile, generate starter plan."""
+    try:
+        db = get_client()
+        answers = body.answers
+
+        # Parse answers into profile fields
+        profile_update = {
+            "display_name": agent.extract_name(answers.get("q1_name", "")),
+            "has_existing_accounts": any(
+                kw in (answers.get("q2_has_accounts") or "").lower()
+                for kw in ["yes", "i have", "i do"]
+            ),
+            "existing_account_details": answers.get("q2_has_accounts"),
+            "editing_tools": agent.parse_tools(answers.get("q3_tools", "")),
+            "content_hours_per_week": agent.parse_hours(answers.get("q4_hours", "")),
+            "content_goal": agent.parse_goal(answers.get("q5_goal", "")),
+            "content_interests": agent.parse_interests(answers.get("q6_interests", "")),
+            "notes": answers.get("q7_other", ""),
+            "onboarding_complete": True,
+            "onboarding_answers_json": answers,
+            "experience_level": agent.infer_experience_level(answers),
+        }
+
+        # Upsert profile
+        existing = db.table("user_profile").select("id").limit(1).execute()
+        if existing.data:
+            db.table("user_profile").update(profile_update).eq("id", existing.data[0]["id"]).execute()
+        else:
+            db.table("user_profile").insert(profile_update).execute()
+
+        # Fetch market data for the plan
+        market_overview = agent.get_market_overview(db)
+        niche_analysis = agent.get_niche_analysis(db)
+        top_campaigns = agent.get_top_campaigns(db, limit=20)
+
+        # Generate starter plan
+        plan_text = agent.generate_starter_plan(
+            answers, profile_update, market_overview, niche_analysis, top_campaigns
+        )
+
+        return {"plan": plan_text, "profile": profile_update}
+    except Exception as exc:
+        log.error(f"[Onboarding] Failed: {exc}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(exc))
 
 

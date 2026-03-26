@@ -8,7 +8,7 @@ import type { BudgetSnapshot, Signal } from "@/lib/types";
 
 const LineChart = dynamic(
   () => import("./TrendLineChart"),
-  { ssr: false, loading: () => <div className="h-64 flex items-center justify-center text-terminal-muted text-xs">Loading chart...</div> },
+  { ssr: false, loading: () => <div className="h-96 flex items-center justify-center text-terminal-muted text-xs">Loading chart...</div> },
 );
 
 interface TrendModalProps {
@@ -75,7 +75,7 @@ export default function TrendModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-terminal-bg border border-terminal-border rounded-lg shadow-2xl w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto">
+      <div className="bg-terminal-bg border border-terminal-border rounded-lg shadow-2xl w-full max-w-5xl mx-4 max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-terminal-border">
           <div>
@@ -97,11 +97,11 @@ export default function TrendModal({
         {/* Chart */}
         <div className="p-4">
           {displayData === null ? (
-            <div className="h-64 flex items-center justify-center text-terminal-muted text-xs">
+            <div className="h-96 flex items-center justify-center text-terminal-muted text-xs">
               Loading...
             </div>
           ) : displayData.length < 2 ? (
-            <div className="h-64 flex items-center justify-center text-terminal-muted text-xs">
+            <div className="h-96 flex items-center justify-center text-terminal-muted text-xs">
               Not enough data yet (need 2+ snapshots)
             </div>
           ) : (

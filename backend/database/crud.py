@@ -39,6 +39,7 @@ def _build_base_row(c: dict) -> dict:
         "resource_links": c.get("resource_links", []),
         "thumbnail_url": c.get("thumbnail"),
         "scraped_at": datetime.now(timezone.utc).isoformat(),
+        "first_scraped_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
@@ -69,6 +70,7 @@ def upsert_existing_campaigns(client, campaigns: list[dict], sub_niche_lookup: d
     rows = []
     for c in campaigns:
         row = _build_base_row(c)
+        row.pop("first_scraped_at", None)  # preserve original first_scraped_at
         row["sub_niche"] = sub_niche_lookup.get(c.get("id")) or "Unknown"
         uf = user_fields_lookup.get(c.get("id"), {})
         row["internal_status"] = uf.get("internal_status") or "new"

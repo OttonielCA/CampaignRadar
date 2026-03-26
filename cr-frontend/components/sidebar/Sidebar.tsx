@@ -9,8 +9,8 @@ import { useAppContext } from "@/context/AppContext";
 const NAV_ITEMS = [
   { href: "/screener", label: "Screener", icon: LayoutGrid },
   { href: "/workspace", label: "Workspace", icon: Briefcase },
-  { href: "/optic", label: "Optic", icon: Sparkles },
   { href: "/strategy", label: "Strategy", icon: Brain },
+  { href: "/optic", label: "Optic", icon: Sparkles },
 ];
 
 export default function Sidebar() {

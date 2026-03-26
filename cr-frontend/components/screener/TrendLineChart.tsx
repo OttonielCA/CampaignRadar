@@ -101,7 +101,7 @@ export default function TrendLineChart({ data }: TrendLineChartProps) {
   };
 
   return (
-    <div className="h-64">
+    <div className="h-96">
       <Line data={chartData} options={options} />
     </div>
   );
