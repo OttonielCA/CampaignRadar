@@ -138,7 +138,7 @@ cr-farm-project/
 │   │   ├── page.tsx               # Redirect → /screener
 │   │   ├── globals.css            # Terminal theme, animations, shimmer skeletons
 │   │   ├── screener/page.tsx      # Campaign discovery dashboard
-│   │   ├── workspace/page.tsx     # Campaign management + submission tracking
+│   │   ├── workspace/page.tsx     # Campaign management dashboard (blank-first, pinned tabs)
 │   │   ├── strategy/page.tsx      # Strategy Agent chat interface
 │   │   ├── optic/page.tsx         # Optic B-Roll studio
 │   │   └── api/[...path]/         # Next.js API proxy → FastAPI backend
@@ -153,11 +153,16 @@ cr-farm-project/
 │   │   │   ├── CampaignGrid.tsx          # Sortable campaign table
 │   │   │   └── Skeletons.tsx             # Skeleton loading placeholders
 │   │   ├── workspace/
-│   │   │   ├── CampaignList.tsx          # Left panel: searchable campaign list
-│   │   │   ├── CampaignDetail.tsx        # Right panel: full campaign details
-│   │   │   ├── ManagementControls.tsx    # Status/account management
-│   │   │   ├── SubmissionTracker.tsx     # Submission CRUD + summary stats
-│   │   │   └── PayoutCalculator.tsx      # Payout estimation table
+│   │   │   ├── WorkspaceToolbar.tsx     # Sticky top bar: campaign picker + tabs
+│   │   │   ├── CampaignPicker.tsx       # Search combobox to add campaigns
+│   │   │   ├── WorkspaceTabs.tsx        # Horizontal tabs for pinned campaigns
+│   │   │   ├── WorkspaceDashboard.tsx   # Full-width dashboard grid (empty + filled states)
+│   │   │   ├── BudgetDonut.tsx          # Chart.js doughnut: spent vs remaining
+│   │   │   ├── CampaignInfoPanel.tsx    # Description, resources, requirements panel
+│   │   │   ├── ManagementControls.tsx   # Status/account management
+│   │   │   ├── SubmissionTracker.tsx    # Submission CRUD + summary stats
+│   │   │   ├── PayoutCalculator.tsx     # Payout estimation table
+│   │   │   └── AgentContextCard.tsx     # Strategy advisor quick actions
 │   │   ├── optic/
 │   │   │   └── OpticStudio.tsx           # B-roll generation studio component
 │   │   └── ui/Toast.tsx                  # Toast notification system
@@ -547,13 +552,17 @@ The frontend is a Next.js App Router application with a dark terminal/hacker aes
 - **CampaignGrid** — Sortable table with columns: Thumbnail, Title/Brand, Category/Sub-Niche, Price/1K, Budget (progress bar), Platforms, Resources, Status (badge), Account, Action
 - **Skeleton loading** — Shimmer placeholders shown while data loads
 
-**Workspace (`/workspace`)** — Campaign management and submission tracking:
-- **CampaignList** (left panel, 320px) — Searchable, filterable list sorted by status priority then price. Status tabs: All / Active / New / Done
-- **CampaignDetail** (right panel) — Full campaign info with stats grid, management controls, description, resource links
+**Workspace (`/workspace`)** — Campaign management dashboard:
+- **Blank-first design** — Dashboard starts empty with placeholder charts and dashed stat cards until a campaign is added
+- **CampaignPicker** — Search combobox to find and add campaigns to the workspace (filters by title, brand, category)
+- **WorkspaceTabs** — Horizontal tab strip for pinned campaigns with close buttons; switch between campaigns to update dashboard data
+- **WorkspaceDashboard** — Full-width grid layout with stats row (price, budget, spent, remaining), budget trend chart (Chart.js line), budget donut (Chart.js doughnut), strategy advisor, management controls, campaign info, submissions, and payout calculator
+- **BudgetDonut** — Doughnut chart showing spent vs remaining with percentage center overlay
+- **Pinned campaigns** — Persisted in localStorage, survive page refreshes
 - **ManagementControls** — Status dropdown, account assignment, save button, account creation form
 - **SubmissionTracker** — Add submission form, mini-table with inline status changes, summary bar
 - **PayoutCalculator** — Estimate payouts at different view levels (1K, 5K, 10K, 50K, 100K)
-- Deep linking: `/workspace?id={uuid}` auto-selects the campaign
+- Deep linking: `/workspace?id={uuid}` auto-pins and selects the campaign
 
 **Strategy (`/strategy`)** — AI advisor chat:
 - Conversational interface with the Strategy Agent
