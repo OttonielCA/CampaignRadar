@@ -136,7 +136,7 @@ export default function CampaignDetail({
         />
       </div>
 
-      {/* 4. Description + Resources */}
+      {/* 4. Description + Resources + Requirements */}
       <div className="bg-terminal-surface border border-terminal-border rounded p-4 space-y-3">
         <h3 className="text-xs font-mono text-terminal-muted uppercase tracking-wider">
           Description
@@ -148,22 +148,96 @@ export default function CampaignDetail({
         ) : (
           <div className="text-xs text-terminal-muted">No description.</div>
         )}
-        {(campaign.resource_links ?? []).length > 0 && (
+
+        {/* Resources — prefer resources_json (with labels), fallback to resource_links */}
+        {(() => {
+          const richResources = campaign.resources_json ?? [];
+          const plainLinks = campaign.resource_links ?? [];
+
+          if (richResources.length > 0) {
+            return (
+              <div>
+                <h4 className="text-[10px] text-terminal-muted font-mono uppercase tracking-wider mb-1.5">
+                  Resources
+                </h4>
+                <div className="flex gap-1.5 flex-wrap">
+                  {richResources.map((r, i) => (
+                    <a
+                      key={i}
+                      href={r.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded border border-terminal-border text-terminal-muted hover:text-gray-200 hover:border-terminal-muted transition-colors font-mono"
+                      title={r.url}
+                    >
+                      <span className="text-terminal-accent">
+                        {r.platform === "youtube" ? "▶" :
+                         r.platform === "google_drive" ? "◆" :
+                         r.platform === "instagram" ? "◎" : "◇"}
+                      </span>
+                      {r.label || r.platform || `Resource ${i + 1}`}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          if (plainLinks.length > 0) {
+            return (
+              <div>
+                <h4 className="text-[10px] text-terminal-muted font-mono uppercase tracking-wider mb-1">
+                  Resources
+                </h4>
+                <div className="flex gap-1.5 flex-wrap">
+                  {plainLinks.map((url, i) => (
+                    <a
+                      key={i}
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] px-2 py-0.5 rounded border border-terminal-border text-terminal-muted hover:text-gray-200 hover:border-terminal-muted transition-colors font-mono"
+                    >
+                      Resource {i + 1}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            );
+          }
+
+          return null;
+        })()}
+
+        {/* Requirements */}
+        {(campaign.requirements ?? []).length > 0 && (
           <div>
-            <h4 className="text-[10px] text-terminal-muted font-mono uppercase tracking-wider mb-1">
-              Resources
+            <h4 className="text-[10px] text-terminal-muted font-mono uppercase tracking-wider mb-1.5">
+              Requirements
             </h4>
-            <div className="flex gap-1.5 flex-wrap">
-              {(campaign.resource_links ?? []).map((url, i) => (
-                <a
+            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+              {(campaign.requirements ?? []).map((req, i) => (
+                <div
                   key={i}
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[10px] px-2 py-0.5 rounded border border-terminal-border text-terminal-muted hover:text-gray-200 hover:border-terminal-muted transition-colors font-mono"
+                  className="text-xs text-gray-300 leading-relaxed bg-terminal-surface2 rounded px-2.5 py-1.5 border border-terminal-border/50"
                 >
-                  Resource {i + 1}
-                </a>
+                  <div className="flex items-start gap-1.5">
+                    <span className="text-terminal-accent mt-px shrink-0">•</span>
+                    <span className="whitespace-pre-wrap">{req.text}</span>
+                  </div>
+                  <div className="flex gap-1.5 mt-1">
+                    {req.is_mandatory && (
+                      <span className="text-[9px] px-1 py-0.5 rounded bg-red-500/20 text-red-400 font-semibold">
+                        Required
+                      </span>
+                    )}
+                    {req.platform && (
+                      <span className="text-[9px] px-1 py-0.5 rounded bg-terminal-surface text-terminal-muted border border-terminal-border">
+                        {req.platform}
+                      </span>
+                    )}
+                  </div>
+                </div>
               ))}
             </div>
           </div>

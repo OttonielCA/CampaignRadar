@@ -1,3 +1,15 @@
+export interface ResourceItem {
+  label: string;
+  url: string;
+  platform: string;
+}
+
+export interface RequirementItem {
+  text: string;
+  platform: string;
+  is_mandatory: boolean;
+}
+
 export interface Campaign {
   id: string;
   title: string | null;
@@ -11,6 +23,8 @@ export interface Campaign {
   progress_pct: number | null;
   description: string | null;
   resource_links: string[] | null;
+  resources_json: ResourceItem[] | null;
+  requirements: RequirementItem[] | null;
   thumbnail_url: string | null;
   internal_status: string;
   assigned_account_id: string | null;

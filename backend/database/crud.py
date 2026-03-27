@@ -37,6 +37,8 @@ def _build_base_row(c: dict) -> dict:
         "progress_pct": c.get("progressPercentage"),
         "description": c.get("description"),
         "resource_links": c.get("resource_links", []),
+        "resources_json": c.get("resources_json", []),
+        "requirements": c.get("requirements", []),
         "thumbnail_url": c.get("thumbnail"),
         "scraped_at": datetime.now(timezone.utc).isoformat(),
         "first_scraped_at": datetime.now(timezone.utc).isoformat(),

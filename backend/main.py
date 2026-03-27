@@ -202,21 +202,37 @@ def run_scrape_pipeline() -> dict:
     campaigns = clean_campaigns(raw, mix_lookup)
     clipping = filter_clipping(campaigns)
 
-    # Fetch per-campaign staticDetails.resources[] in parallel
-    log.info(f"Enriching {len(clipping)} campaigns with per-campaign resource details...")
+    # Fetch per-campaign staticDetails in parallel (resources, requirements, description)
+    log.info(f"Enriching {len(clipping)} campaigns with per-campaign details...")
     clipping = enrich_with_resources(clipping)
 
-    # Merge static resource URLs + description-embedded URLs (deduplicated)
+    # Merge enriched data into each campaign
     for c in clipping:
+        # ── Description: use JSON-LD description as fallback ──
+        jsonld_desc = c.pop('_jsonld_description', None)
+        if not c.get("description") and jsonld_desc:
+            c["description"] = jsonld_desc
+
+        # ── Resources: merge static + description-embedded URLs (deduplicated) ──
         static_urls = c.pop('_static_resource_urls', [])
+        resources_json = c.pop('_static_resources_json', [])
         desc_urls = extract_resource_links(c.get("description"))
         seen = set()
-        merged = []
+        merged_urls = []
         for url in static_urls + desc_urls:
             if url not in seen:
                 seen.add(url)
-                merged.append(url)
-        c["resource_links"] = merged
+                merged_urls.append(url)
+        c["resource_links"] = merged_urls
+        # Also add any desc-only URLs to the full objects list
+        static_url_set = {r['url'] for r in resources_json}
+        for url in desc_urls:
+            if url not in static_url_set:
+                resources_json.append({'label': '', 'url': url, 'platform': 'other'})
+        c["resources_json"] = resources_json
+
+        # ── Requirements ──
+        c["requirements"] = c.pop('_requirements', [])
 
     db = get_client()
     existing_ids = get_existing_ids(db)
@@ -761,188 +777,19 @@ app.mount("/api/renders", StaticFiles(directory=str(remotion_render.RENDERS_DIR)
 app.mount("/api/uploads", StaticFiles(directory=str(remotion_render.UPLOADS_DIR)), name="uploads")
 
 
-# ── Optic Agent Routes ────────────────────────────────────────────────────
+# ── Optic Agent Routes (ARCHIVED — disabled, will return 403) ────────────
+# All optic endpoints are temporarily disabled. The optic agent code is
+# preserved in services/optic_agent.py, services/optic.py, and
+# database/crud_optic.py for future re-enablement.
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 
-class OpticStartRequest(BaseModel):
-    campaign_id: str
-    caption_text: str
-    niche_style: str = "business_clean"
-    custom_style_prompt: str | None = None
-
-    @field_validator("caption_text")
-    @classmethod
-    def validate_caption_text(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("Caption text cannot be empty")
-        return v
-
-
-class OpticChatRequest(BaseModel):
-    conversation_id: str
-    message: str
-    image_urls: list[str] | None = None
-
-    @field_validator("message")
-    @classmethod
-    def validate_message(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("Message cannot be empty")
-        return v
-
-
-@app.post("/api/optic/start")
-def optic_start(body: OpticStartRequest):
-    """Create a clip plan + conversation, run initial analysis, and return the session."""
-    db = get_client()
-    try:
-        # Analyze captions first
-        analysis = analyze_captions(
-            caption_text=body.caption_text,
-            niche_style=body.niche_style,
-            custom_style_prompt=body.custom_style_prompt,
-        )
-        if "error" in analysis:
-            raise HTTPException(status_code=502, detail=analysis["error"])
-
-        # Create clip plan
-        plan = crud.create_clip_plan(db, {
-            "campaign_id": body.campaign_id,
-            "caption_text": body.caption_text,
-            "niche_style": body.niche_style,
-            "style_prompt": body.custom_style_prompt,
-            "optic_plan_json": analysis.get("optic_plan"),
-            "status": "reviewed",
-        })
-
-        # Start agent session
-        result = optic_agent.start_session(
-            clip_plan_id=plan["id"],
-            campaign_id=body.campaign_id,
-            db_client=db,
-        )
-        return result
-    except HTTPException:
-        raise
-    except Exception as exc:
-        log.error(f"[Optic] Start failed: {exc}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
-@app.post("/api/optic/chat")
-def optic_chat(body: OpticChatRequest):
-    """Send a user message to the Optic agent and get a response."""
-    db = get_client()
-    try:
-        result = optic_agent.process_chat(
-            conversation_id=body.conversation_id,
-            user_message=body.message,
-            image_urls=body.image_urls,
-            db_client=db,
-        )
-        return result
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except Exception as exc:
-        log.error(f"[Optic] Chat failed: {exc}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
-@app.get("/api/optic/conversations/{campaign_id}")
-def optic_conversations(campaign_id: str):
-    """List all Optic conversations for a campaign."""
-    db = get_client()
-    return crud_optic.get_conversations_for_campaign(db, campaign_id)
-
-
-@app.get("/api/optic/conversation/{conversation_id}")
-def optic_conversation(conversation_id: str):
-    """Load full conversation state + messages for session resumption."""
-    db = get_client()
-    try:
-        conv = crud_optic.get_conversation(db, conversation_id)
-        messages = crud_optic.get_messages(db, conversation_id, limit=50)
-        plan = crud.get_clip_plan(db, conv["clip_plan_id"])
-        return {
-            "conversation": conv,
-            "messages": messages,
-            "plan": plan.get("optic_plan_json"),
-        }
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-
-
-@app.get("/api/optic/render-status/{asset_id}")
-def optic_render_status(asset_id: str):
-    """Poll render/generation status for a specific asset."""
-    db = get_client()
-    try:
-        assets = db.table("clip_plan_assets").select("*").eq("id", asset_id).execute()
-        if not assets.data:
-            raise HTTPException(status_code=404, detail="Asset not found")
-        return assets.data[0]
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
-@app.post("/api/optic/export/{clip_plan_id}")
-def optic_export(clip_plan_id: str):
-    """Re-render all approved segments at full quality."""
-    db = get_client()
-    try:
-        plan = crud.get_clip_plan(db, clip_plan_id)
-        assets = crud.get_assets_for_clip_plan(db, clip_plan_id)
-
-        segments = (plan.get("optic_plan_json") or {}).get("segments", [])
-        approved = [s for s in segments if s.get("status") == "approved"]
-
-        if not approved:
-            raise HTTPException(status_code=400, detail="No approved segments to export")
-
-        results = []
-        for seg in approved:
-            sid = seg["segment_id"]
-            asset = next((a for a in assets if a.get("segment_id") == sid), None)
-            if not asset:
-                results.append({"segment_id": sid, "error": "No asset found"})
-                continue
-
-            if asset.get("asset_type") == "remotion" and asset.get("component_code"):
-                render_result = remotion_render.render_custom_code(
-                    code=asset["component_code"],
-                    output_filename=f"export_{clip_plan_id[:8]}_{sid}.webm",
-                )
-                results.append({"segment_id": sid, **render_result})
-            elif asset.get("download_url"):
-                results.append({
-                    "segment_id": sid,
-                    "download_url": asset["download_url"],
-                    "type": "image",
-                })
-            else:
-                results.append({"segment_id": sid, "error": "No renderable content"})
-
-        return {"exports": results, "count": len(results)}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        log.error(f"[Optic] Export failed: {exc}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
-@app.post("/api/optic/upload")
-async def optic_upload(file: UploadFile = File(...)):
-    """Upload an image asset for use in Optic compositions."""
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Only image files are allowed")
-
-    contents = await file.read()
-    if len(contents) > 10 * 1024 * 1024:  # 10MB limit
-        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
-
-    result = remotion_render.save_upload(contents, file.filename or "upload.png")
-    return result
+@app.api_route("/api/optic/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def optic_disabled(request: Request, path: str):
+    """All Optic endpoints are temporarily disabled."""
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "Optic is currently disabled"},
+    )
